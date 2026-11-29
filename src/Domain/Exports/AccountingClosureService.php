@@ -20,6 +20,7 @@ final class AccountingClosureService
     private ?WorkTimePreviewService $workTimePreviewService = null;
     private ?TimesheetPauseService $pauses = null;
     private ?AccountingEmployeeSummaryService $employeeSummaryService = null;
+    private ?ApprovedTimeExportService $approvedTimes = null;
 
     public function __construct(
         private DatabaseConnection $connection,
@@ -40,6 +41,11 @@ final class AccountingClosureService
     public function setEmployeeSummaryService(AccountingEmployeeSummaryService $service): void
     {
         $this->employeeSummaryService = $service;
+    }
+
+    public function setApprovedTimeExportService(ApprovedTimeExportService $service): void
+    {
+        $this->approvedTimes = $service;
     }
 
     public function selectionFromInput(array $input): array
@@ -209,6 +215,7 @@ final class AccountingClosureService
                         'id' => $closureId, 'summary' => json_encode($documentSummary, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION),
                     ]);
                 }
+                $this->approvedTimes?->recordFinalizedClosure($closureId, $userId);
             });
 
             $closure = $this->findClosure($closureId);

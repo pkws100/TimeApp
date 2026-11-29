@@ -25,7 +25,8 @@ final class AdminAccountingController
         private ProjectService $projectService,
         private UserService $userService,
         private AuthService $authService,
-        private CsrfService $csrfService
+        private CsrfService $csrfService,
+        private bool $wawiApprovedTimesEnabled = false
     ) {
     }
 
@@ -256,6 +257,10 @@ HTML;
 
         foreach ($closures as $closure) {
             $id = (int) ($closure['id'] ?? 0);
+            $wawiLink = $this->wawiApprovedTimesEnabled && ($closure['status'] ?? '') === 'final'
+                && $this->authService->hasPermission('accounting.finalize')
+                ? '<a class="button button-secondary" href="/admin/accounting/closures/' . $id . '/wawi">WaWi-Zeitfreigabe</a>'
+                : '';
             $rows .= '<tr>'
                 . '<td>' . $this->e((string) ($closure['closure_number'] ?? '')) . '</td>'
                 . '<td>' . $this->e($this->typeLabel((string) ($closure['closure_type'] ?? ''))) . '</td>'
@@ -267,7 +272,8 @@ HTML;
                 . '<td>' . $this->e($this->minutes((int) ($closure['total_net_minutes'] ?? 0))) . '</td>'
                 . '<td class="table-actions"><a class="button button-secondary" href="/admin/accounting/closures/' . $id . '/download?format=zip">ZIP</a>'
                 . '<a class="button button-secondary" href="/admin/accounting/closures/' . $id . '/download?format=pdf">PDF</a>'
-                . '<a class="button button-secondary" href="/admin/accounting/closures/' . $id . '/download?format=xlsx">Excel</a></td>'
+                . '<a class="button button-secondary" href="/admin/accounting/closures/' . $id . '/download?format=xlsx">Excel</a>'
+                . $wawiLink . '</td>'
                 . '</tr>';
         }
 

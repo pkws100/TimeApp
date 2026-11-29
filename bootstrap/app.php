@@ -20,6 +20,8 @@ use App\Domain\Calendar\AppointmentCalendarFeed;
 use App\Domain\Calendar\CalendarPolicyService;
 use App\Domain\Dashboard\DashboardService;
 use App\Domain\Exports\AccountingClosureService;
+use App\Domain\Exports\ApprovedTimeExportConfiguration;
+use App\Domain\Exports\ApprovedTimeExportService;
 use App\Domain\Exports\AccountingDocumentExportService;
 use App\Domain\Exports\AccountingEmployeeSummaryService;
 use App\Domain\Exports\AccountingExportService;
@@ -92,6 +94,8 @@ use App\Domain\Users\UserService;
 use App\Domain\Users\UserWorkdayPolicy;
 use App\Domain\Vacation\VacationRequestService;
 use App\Http\Controllers\AccountingExportController;
+use App\Http\Controllers\AdminApprovedTimeController;
+use App\Http\Controllers\ApprovedTimeFeedController;
 use App\Http\Controllers\AdminAccountingController;
 use App\Http\Controllers\AdminAbsencePeriodController;
 use App\Http\Controllers\AdminAppointmentController;
@@ -156,6 +160,7 @@ require_once __DIR__ . '/autoload.php';
 $personnelHttp = PersonnelSyntheticHttpBoundary::discover();
 
 $request = Request::capture();
+$isApprovedTimesFeed = $request->path() === ApprovedTimeFeedController::PATH;
 if ($personnelHttp === null && PersonnelSyntheticHttpBoundary::isRequested()) {
     return [$request, new Router()];
 }
@@ -163,7 +168,7 @@ $isPublicAppResource = $request->method() === 'GET'
     && (in_array($request->path(), ['/app/sw.js', '/app/manifest.json'], true)
         || ($request->path() === '/app' && $request->query(AppController::OFFLINE_SHELL_QUERY) === '1'));
 
-if (!$isPublicAppResource && session_status() !== PHP_SESSION_ACTIVE) {
+if (!$isPublicAppResource && !$isApprovedTimesFeed && session_status() !== PHP_SESSION_ACTIVE) {
     $sessionCandidates = $personnelHttp === null ? [] : [$personnelHttp->sessionDirectory()];
     $projectSessionPath = ProjectSessionDirectory::prepare(storage_path());
     if ($projectSessionPath !== null) {
@@ -215,6 +220,24 @@ $databaseSettings = new DatabaseSettingsManager(
 );
 $databaseConfiguration = $databaseSettings->current();
 $connection = new DatabaseConnection($databaseConfiguration);
+$approvedTimeExportService = null;
+if ($personnelHttp === null && env('PERSONNEL_HTTP_MODE') !== 'production_beta'
+    && ($isApprovedTimesFeed || str_starts_with($request->path(), '/admin/accounting'))) {
+    $approvedTimeConfig = ApprovedTimeExportConfiguration::load(
+        (string) env('TIMEAPP_WAWI_APPROVED_TIMES_CONFIG_FILE', ''),
+        base_path('public'),
+        (string) $request->server('DOCUMENT_ROOT', '')
+    );
+    if ($approvedTimeConfig !== null && $approvedTimeConfig->database === ($databaseConfiguration['database'] ?? null)) {
+        $approvedTimeExportService = new ApprovedTimeExportService($connection, $approvedTimeConfig);
+    }
+}
+if ($isApprovedTimesFeed) {
+    $router = new Router();
+    $router->get(ApprovedTimeFeedController::PATH, [new ApprovedTimeFeedController($approvedTimeExportService), 'index']);
+    return [$request, $router];
+}
+
 if ($personnelHttp !== null && !$personnelHttp->bind($connection)) {
     return [$request, new Router()];
 }
@@ -308,6 +331,9 @@ $attendanceReportService = new AttendanceReportService(
 $bookingExportService = new BookingExportService($adminBookingService);
 $accountingExportService = new AccountingExportService($adminBookingService);
 $accountingClosureService = new AccountingClosureService($connection, $adminBookingService);
+if ($approvedTimeExportService !== null) {
+    $accountingClosureService->setApprovedTimeExportService($approvedTimeExportService);
+}
 $exportDiagnostics = PHP_SAPI === 'cli-server' && getenv('APP_ENV') === 'test'
     && getenv('UI_EXPORT_DIAGNOSTICS') === '1'
     && preg_match('/^timeapp_ui_[a-f0-9]+$/D', (string) ($databaseConfiguration['database'] ?? '')) === 1
@@ -478,7 +504,8 @@ $adminAccountingController = new AdminAccountingController(
     $projectService,
     $userService,
     $authService,
-    $csrfService
+    $csrfService,
+    $approvedTimeExportService !== null
 );
 $companySettingsController = new CompanySettingsController($adminView, $companySettingsService, $smtpTestService, $csrfService, $config->get('maps', []));
 $terminalAdminController = new TerminalAdminController($adminView, $terminalService, $nfcTagService, $userService, $projectService, $authService, $csrfService);
@@ -595,6 +622,12 @@ $router->get('/admin/accounting', $admin([$adminAccountingController, 'index'], 
 $router->get('/admin/accounting/export', $admin([$adminAccountingController, 'export'], 'reports.accounting.export'));
 $router->post('/admin/accounting/closures', $admin([$adminAccountingController, 'createClosure'], 'accounting.finalize'));
 $router->get('/admin/accounting/closures/{id}/download', $admin([$adminAccountingController, 'download'], 'reports.accounting.export'));
+if ($approvedTimeExportService !== null) {
+    $adminApprovedTimes = new AdminApprovedTimeController($adminView, $approvedTimeExportService, $authService, $csrfService);
+    $router->get('/admin/accounting/closures/{id}/wawi', $admin([$adminApprovedTimes, 'index'], 'accounting.finalize'));
+    $router->post('/admin/accounting/closures/{id}/wawi', $admin([$adminApprovedTimes, 'release'], 'accounting.finalize'));
+    $router->post('/admin/accounting/closures/{id}/wawi/{timesheet_id}', $admin([$adminApprovedTimes, 'amend'], 'accounting.finalize'));
+}
 $router->get('/admin/attendance', $admin([$attendanceController, 'index'], 'attendance.view'));
 $router->get('/admin/attendance/report.pdf', $admin([$attendanceController, 'report'], 'attendance.view'));
 $router->get('/admin/personnel', $admin([$personnelController, 'index'], 'personnel.view'));
