@@ -1,0 +1,59 @@
+# Optional PK-WS Connect overlay for docker-compose.prod.yml.
+services:
+  timeapp-web:
+    networks:
+      - timeapp-connect-probe
+
+  timeapp-worktime-scheduler:
+    environment:
+      TIMEAPP_CONNECT_WORKER_STATUS_DIR: /var/lib/timeapp-connect-evidence
+    volumes:
+      - type: bind
+        source: ${TIMEAPP_CONNECT_WORKER_STATUS_HOST_DIR:?Provision the private TimeApp worker-status directory}
+        target: /var/lib/timeapp-connect-evidence
+        bind:
+          create_host_path: false
+
+  timeapp-connect:
+    profiles: [connect-client]
+    image: "${PKWS_CONNECT_PRODUCT_IMAGE:-pkws-connect-product:1}"
+    pull_policy: never
+    user: "10001:10001"
+    read_only: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PKWS_CONNECT_PRODUCT: timeapp
+      PKWS_CONNECT_CLIENT_RECEIVER_URL: ${PKWS_CONNECT_CLIENT_RECEIVER_URL:?Set the HTTPS Connect receiver URL}
+      PKWS_CONNECT_CLIENT_STATE_DIR: /var/lib/pkws-connect
+      PKWS_CONNECT_PRODUCT_HEALTH_FILE: /opt/pkws-connect-probe/probe.php
+      PKWS_CONNECT_PRODUCT_REVISION_FILE: /var/lib/timeapp-connect-evidence/revision
+      TIMEAPP_CONNECT_APP_ORIGIN: http://timeapp-web
+      TIMEAPP_CONNECT_WORKER_STATUS_DIR: /var/lib/timeapp-connect-evidence
+    volumes:
+      - type: bind
+        source: ${TIMEAPP_CONNECT_STATE_HOST_DIR:?Provision the dedicated TimeApp Connect state directory}
+        target: /var/lib/pkws-connect
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./ops/connect/probe.php
+        target: /opt/pkws-connect-probe/probe.php
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TIMEAPP_CONNECT_WORKER_STATUS_HOST_DIR:?Provision the private TimeApp worker-status directory}
+        target: /var/lib/timeapp-connect-evidence
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - timeapp-connect-probe
+      - timeapp-connect-egress
+
+networks:
+  timeapp-connect-probe:
+    internal: true
+  timeapp-connect-egress: {}

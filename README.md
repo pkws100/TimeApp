@@ -227,6 +227,8 @@ prueft anschliessend kritische Schema- und Rechte-Backfills.
 Nach nativen Updates sollten mindestens `/admin/login` und `/app` im Browser
 oder per HTTP-Smoke-Check geprueft werden.
 
+Das optionale [PK-WS Connect-Monitoring](DEPLOY.md#pk-ws-connect-optional) koppelt TimeApp mit dem zentralen System Monitor.
+
 ## Backup und Restore-Status
 - `GET /api/v1/system/backup/export` erstellt ein ZIP mit Manifest, Datenbank-JSON, Upload-Kandidaten und Security-/Runtime-Hinweisen.
 - `POST /api/v1/system/backup/import/validate` validiert ein hochgeladenes Backup als Dry-Run.

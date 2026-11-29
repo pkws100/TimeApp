@@ -21,6 +21,7 @@ use App\Domain\WorkTime\WorkTimePreviewService;
 use App\Domain\WorkTime\WorkTimePushChannel;
 use App\Domain\WorkTime\WorkTimeReconciliationQueue;
 use App\Infrastructure\Database\DatabaseConnection;
+use App\Infrastructure\Monitoring\ConnectWorktimeStatus;
 
 require_once __DIR__ . '/../bootstrap/autoload.php';
 (new EnvironmentLoader())->load(base_path('.env'));
@@ -45,6 +46,11 @@ $previews->setPauseService($pauses);
 $queue = new WorkTimeReconciliationQueue($connection, $previews, $policies);
 $service = new WorkTimeEventService($connection, $policies, $sync, new WorkTimePushChannel($subscriptions, $push), null, $previews);
 $service->setReconciliationQueue($queue);
+$monitoringDir = is_array($options) && array_diff(array_keys($options), ['batch-size']) === []
+    ? getenv('TIMEAPP_CONNECT_WORKER_STATUS_DIR')
+    : false;
+$monitoringStatus = 'error';
+$exitCode = 1;
 try {
     $batchSize = filter_var($options['batch-size'] ?? 100, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 1000]]);
     $userId = isset($options['user-id']) ? filter_var($options['user-id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : null;
@@ -56,8 +62,19 @@ try {
     $summary = $service->process($dryRun, null, $batchSize);
     if ($full !== null) { $summary['full_reconciliation_enqueued'] = $full; }
     fwrite(STDOUT, json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . PHP_EOL);
-    exit(($summary['errors'] ?? 0) > 0 || ($summary['failed'] ?? 0) > 0 || ($summary['uncertain'] ?? 0) > 0 ? 1 : 0);
+    $exitCode = ($summary['errors'] ?? 0) > 0 || ($summary['failed'] ?? 0) > 0 || ($summary['uncertain'] ?? 0) > 0 ? 1 : 0;
+    if ($summary['locked']) {
+        // A concurrent run still owns the previous status.
+        $monitoringStatus = null;
+    } elseif (!$summary['enabled']) {
+        $monitoringStatus = 'not_applicable';
+    } elseif ($exitCode === 0) {
+        $monitoringStatus = 'ok';
+    }
 } catch (Throwable $exception) {
     fwrite(STDERR, 'Work-time worker failed: ' . get_class($exception) . PHP_EOL);
-    exit(1);
 }
+if (is_string($monitoringDir) && $monitoringDir !== '' && $monitoringStatus !== null) {
+    ConnectWorktimeStatus::write($monitoringDir, $monitoringStatus, time());
+}
+exit($exitCode);

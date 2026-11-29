@@ -324,6 +324,114 @@ aus:
 bin/deploy-prod-check.sh --apply
 ```
 
+## PK-WS Connect (optional)
+
+TimeApp kann technische Prüfsignale an den PK-WS System Monitor melden.
+Der separate Connect-Client wird je Installation ausdrücklich gekoppelt und
+aktiviert. Er fragt das vorhandene `/app/login` ohne Anmeldung ab und prüft die
+TimeApp-Seitenstruktur. Die optionale Datei `worktime.json` enthält nur den
+Zeitpunkt und Zustand eines regulären Laufs des Arbeitszeitworkers. Bei einer
+frischen Meldung sind **OK**, **Fehler** und bei abgeschalteten
+Arbeitszeitfenstern **Nicht anwendbar** möglich. Eine Meldung älter als drei
+Minuten ergibt **Warnung**, eine fehlende oder ungültige Meldung **Unbekannt**.
+Als Nachweis zählen reguläre Läufe. Datenbankstatus, Sicherungen und andere
+Dienste erfordern eigene Nachweise.
+
+### Docker
+
+1. Bauen Sie das gemeinsame Image aus dem Firmware-Stand mit dem
+   produktübergreifenden Client. Führen Sie im Firmware-Checkout
+   `docker build -f deploy/pkws-connect/Dockerfile -t pkws-connect-product:1 .`
+   aus oder stellen Sie dasselbe geprüfte Image lokal bereit.
+2. Richten Sie je TimeApp-Instanz zwei getrennte Pfade außerhalb des Webroots
+   und des App-Volumes ein. Der Zustandsordner gehört der UID/GID
+   `10001:10001` mit Modus `0700`. Den Nachweisordner stellen Sie für den
+   standardmäßig als Root gestarteten Docker-Arbeitszeitworker mit Besitzer
+   `root:10001` und Modus `2750` bereit. Der Connect-Client hat darauf
+   nur Lesezugriff. Setzen Sie `TIMEAPP_CONNECT_STATE_HOST_DIR`,
+   `TIMEAPP_CONNECT_WORKER_STATUS_HOST_DIR` und die feste HTTPS-Empfängeradresse
+   `PKWS_CONNECT_CLIENT_RECEIVER_URL` in der lokalen Compose-Umgebung.
+3. Registrieren Sie die Installation am Empfänger als **TimeApp** und
+   übernehmen Sie Installations-ID, Umgebung und Intervall. Legen Sie den
+   einmaligen Kopplungscode außerhalb des Webroots und der Compose-Umgebung
+   in eine eigene Datei mit Modus `0400` und Besitzer `10001:10001`. Nutzen
+   Sie für den einmaligen Pairing-Aufruf nur den Dateipfad.
+4. Prüfen Sie die zusammengeführte Compose-Konfiguration. Die Ergänzung bindet
+   den Webdienst an ein internes Prüfnetz und gibt dem Arbeitszeitworker seinen
+   Nachweisordner. Planen Sie die nötige Neuerstellung dieser beiden Container
+   in Ihrem Entwicklungsfenster ein. Das Prüfnetz verbindet Webdienst und
+   Connect-Client. Meldungen laufen über das getrennte Ausgangsnetz und
+   verwenden den individuellen Installationsschlüssel.
+
+```bash
+connect_compose() {
+    docker compose -f docker-compose.prod.yml -f docker-compose.connect.yml --profile connect-client "$@"
+}
+connect_compose config --quiet
+connect_compose up -d timeapp-web timeapp-worktime-scheduler
+connect_compose run --rm --no-deps \
+  -e PKWS_CONNECT_CLIENT_PAIRING_CODE_FILE=/run/pkws-connect-pairing-code \
+  -v /run/timeapp-connect/pairing-code:/run/pkws-connect-pairing-code:ro \
+  timeapp-connect pair "$installation_id" test 60
+connect_compose run --rm --no-deps timeapp-connect status
+connect_compose run --rm --no-deps timeapp-connect enable
+connect_compose up -d --no-deps timeapp-connect
+```
+
+Ersetzen Sie die Installations-ID, Umgebung und das Intervall durch die Werte
+aus dem Instanzregister. Entfernen Sie die lokale Code-Datei nach der
+Kopplung. Bestätigen Sie im System Monitor den ersten Heartbeat. Falls die
+Auslieferung die tatsächliche Git-Quellrevision des laufenden App-Builds
+belegt, kann sie `revision` im Nachweisordner hinterlegen. Die Datei muss
+`root` gehören, Modus `0444` haben und genau den vollständigen
+kleingeschriebenen Git-SHA mit abschließendem LF enthalten. Ohne diesen
+Nachweis meldet der Client **Unbekannt**.
+
+Stoppen Sie zuerst den laufenden Dienst und schalten Sie danach den Versand
+im lokalen Zustand aus. Prüfen Sie den Zustand vor einem späteren Start.
+
+```bash
+connect_compose stop timeapp-connect
+connect_compose run --rm --no-deps timeapp-connect disable
+connect_compose run --rm --no-deps timeapp-connect status
+```
+
+Mit `forget` trennen Sie optional die lokale Kopplung. Der Betreiber kann den
+Zugang im System Monitor widerrufen.
+
+### Native Installation
+
+Der gemeinsame CLI-Client läuft getrennt von Apache unter einem eigenen
+Dienstkonto. Hinterlegen Sie in einer privaten Dienstumgebung
+`PKWS_CONNECT_PRODUCT=timeapp`, die feste HTTPS-Empfängeradresse
+`PKWS_CONNECT_CLIENT_RECEIVER_URL`, `PKWS_CONNECT_CLIENT_STATE_DIR` (privater
+Ordner des Dienstkontos mit Modus `0700`) und den absoluten, für das Konto
+lesbaren Pfad `PKWS_CONNECT_PRODUCT_HEALTH_FILE` zu `ops/connect/probe.php`.
+Setzen Sie `TIMEAPP_CONNECT_APP_ORIGIN` auf die lokale TimeApp-Origin am
+Loopback-Listener, z. B. `http://127.0.0.1:18080`. Verwenden Sie die Basis
+ohne Pfad. Der Prüfer akzeptiert auch `[::1]`.
+
+Führen Sie `php /opt/pkws-connect/tools/pkws-connect-product.php pair "$installation_id" test 60`
+mit denselben Variablen und der kurzlebigen Datei
+`PKWS_CONNECT_CLIENT_PAIRING_CODE_FILE` aus. Die Datei muss dem Dienstkonto
+gehören. Aktivieren Sie anschließend über `enable`. Ein eigener Job ruft
+`php /opt/pkws-connect/tools/pkws-connect-product.php tick` regelmäßig auf,
+etwa alle 30 Sekunden per Service-Timer. Der Client entscheidet, wann ein
+Heartbeat fällig ist. Pausieren Sie zum Abschalten zuerst den Timer, warten
+Sie einen laufenden Aufruf ab und führen Sie dann `disable` und `status` aus.
+
+Für den optionalen Arbeitszeitworker-Nachweis setzen Sie
+`TIMEAPP_CONNECT_WORKER_STATUS_DIR` im regulären Arbeitszeitworker und im
+Connect-Job. Der Ordner gehört dem Arbeitszeitworker und der Gruppe des
+Connect-Jobs, hat Modus `2750` und liegt getrennt von App, Webroot und
+Client-Zustand. Der Worker schreibt den Nachweis atomar. Optional kann
+`PKWS_CONNECT_PRODUCT_REVISION_FILE` auf die attestierte Revision in einem
+eigenen, root-eigenen Ordner zeigen.
+
+Der leichte synthetische Prüftest verwendet einen lokalen HTTP-Fixture-Server
+und temporäre Nachweise. Führen Sie `node --test tests/Support/pkws-connect-probe.test.mjs`
+mit verfügbarem PHP 8.2 oder neuer samt cURL aus.
+
 ## Backup-Hinweise
 
 ### Personalaktendateien in Phase 2B
