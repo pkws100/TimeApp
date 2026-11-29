@@ -229,6 +229,8 @@ oder per HTTP-Smoke-Check geprueft werden.
 
 Das optionale [PK-WS Connect-Monitoring](DEPLOY.md#pk-ws-connect-optional) koppelt TimeApp mit dem zentralen System Monitor.
 
+[Freigegebene Zeiten an die WaWi](DEPLOY.md#freigegebene-zeiten-an-die-wawi-phase-2a) beschreibt die separate Fachanbindung für festgeschriebene Arbeitszeiten und deren Korrekturen.
+
 ## Backup und Restore-Status
 - `GET /api/v1/system/backup/export` erstellt ein ZIP mit Manifest, Datenbank-JSON, Upload-Kandidaten und Security-/Runtime-Hinweisen.
 - `POST /api/v1/system/backup/import/validate` validiert ein hochgeladenes Backup als Dry-Run.

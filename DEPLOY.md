@@ -432,6 +432,112 @@ Der leichte synthetische Prüftest verwendet einen lokalen HTTP-Fixture-Server
 und temporäre Nachweise. Führen Sie `node --test tests/Support/pkws-connect-probe.test.mjs`
 mit verfügbarem PHP 8.2 oder neuer samt cURL aus.
 
+## Freigegebene Zeiten an die WaWi (Phase 2A)
+
+Die Zeitübertragung verwendet einen eigenen Fachzugang. Vor der Aktivierung
+müssen Mandant, TimeApp-Quelle und die WaWi-Zuordnungen für Kunden, Projekte
+und Aufträge im WaWi-Empfänger eingerichtet sein. Verwenden Sie die Kennung
+einer Quelle dauerhaft für genau dieselbe TimeApp-Datenbank.
+
+### TimeApp-Quelle aktivieren
+
+1. Sichern Sie die Datenbank und führen Sie die Phinx-Migrationen aus.
+   `20261129190000` legt die Freigabe- und Revisionshistorie
+   `wawi_approved_time_events` an. Vorhandene Abschlüsse werden erst nach
+   einer ausdrücklichen Freigabe übertragen.
+2. Erzeugen Sie zwei unabhängige Zufallsschlüssel mit je 32 Byte. Die
+   Klartextwerte werden als genau 64 klein geschriebene Hexzeichen hinterlegt.
+   TimeApp speichert nur den SHA-256-Hash des Lese-Tokens. Der WaWi-Empfänger
+   erhält den Hash des getrennten Import-Tokens. Legen Sie den Hash aus der
+   Hexzeichenfolge des Tokens an, ohne abschließenden Zeilenumbruch.
+3. Hinterlegen Sie die Quellkonfiguration außerhalb aller Webroots und
+   beschränken Sie den Lesezugriff auf den TimeApp-Dienst. Setzen Sie
+   `TIMEAPP_WAWI_APPROVED_TIMES_CONFIG_FILE` im Webprozess auf den
+   absoluten Pfad. In Docker binden Sie die Datei beispielsweise
+   schreibgeschützt als `/run/pkws-wawi/source.json` ein und setzen die
+   Variable über ein lokales Compose-Override für `timeapp-web`.
+   `database` muss exakt der verwendeten Datenbank entsprechen.
+
+```json
+{
+  "tenant": "mandant-1",
+  "source": "timeapp-1",
+  "database": "zeiterfassung",
+  "token_sha256": "HIER_SHA256_DES_LESE_TOKENS"
+}
+```
+
+Der Leseendpunkt `GET /api/v1/integrations/wawi/approved-times` prüft
+`Authorization: Bearer`, `X-PKWS-Tenant` und `X-PKWS-Source`. Er verwendet
+keine Benutzersitzung. Bei vorgelagertem TLS kann die Quellkonfiguration
+`trusted_proxy` auf genau die IP des HTTPS-Proxys setzen. Der Proxy muss
+`X-Forwarded-Proto` selbst setzen und eingehende Werte überschreiben. Bei
+direkter TLS-Annahme verwendet die Anwendung das vom Webserver gesetzte
+`HTTPS`. `allow_loopback_http: true` ist für isolierte Tests am echten
+Loopback des Webprozesses vorgesehen.
+
+### Freigeben und korrigieren
+
+- Wenn die Verbindung eingerichtet ist, werden neu festgeschriebene Monats-
+  und Projektabschlüsse mit ihren gültigen projektbezogenen Arbeitszeiten
+  in derselben TimeApp-Transaktion für die WaWi vorgemerkt.
+- Für frühere Abschlüsse öffnen Sie **Abrechnung → WaWi-Zeitfreigabe → Für WaWi freigeben**.
+  Die Aktion erfordert `accounting.finalize` und eine
+  Bestätigung. Vorschauen, laufende Buchungen, Abwesenheiten und interne
+  Stichtagssperren bleiben außerhalb der Freigabe.
+- Auf derselben Seite können Berechtigte die freigegebenen Minuten
+  korrigieren oder den Eintrag für die WaWi stornieren. Die Bestätigung
+  erzeugt eine neue Revision mit Akteur und Begründung. Festgeschriebene
+  TimeApp-Buchungen und der Abschluss bleiben dabei erhalten. Übertragen
+  werden nur Referenzen, Arbeitstag, Minuten und Revisionsdaten.
+
+### Dispatcher ausführen
+
+Legen Sie die folgende Konfiguration für den Dispatcher in einer separaten
+Datei außerhalb des TimeApp-Installationsverzeichnisses ab. Auf Linux muss
+die Datei dem CLI-Dienstkonto gehören und Modus `0600` haben. In Docker
+kann sie getrennt und schreibgeschützt eingebunden werden. Setzen Sie
+`PKWS_WAWI_SYNC_CONFIG_FILE` für den CLI-Prozess auf ihren absoluten Pfad.
+
+```json
+{
+  "tenant": "mandant-1",
+  "source": "timeapp-1",
+  "source_base_url": "https://timeapp.example.invalid",
+  "receiver_base_url": "https://wawi.example.invalid/timeapp-import",
+  "source_token": "HIER_KLARTEXT_DES_TIMEAPP_LESE_TOKENS",
+  "import_token": "HIER_KLARTEXT_DES_WAWI_IMPORT_TOKENS"
+}
+```
+
+Ersetzen Sie die Beispielwerte durch die Betreiberkonfiguration. Die
+Basisadresse des WaWi-Empfängers enthält bei Bedarf dessen Installationspfad,
+jedoch ohne `/api/timeapp/v1`. Beide HTTPS-Verbindungen prüfen Zertifikat
+und Hostname. Wenn eine interne PKI nötig ist, geben Sie optional mit
+`ca_file` den absoluten Pfad zu einer vertrauenswürdigen CA-Datei an.
+Isolierte Tests dürfen den Quellabruf per `allow_loopback_source_http: true`
+über `http://127.0.0.1` ausführen, wenn auch TimeApp dessen Loopback-Option
+aktiviert hat. Die Verbindung zur WaWi bleibt HTTPS.
+
+```bash
+php bin/wawi-approved-times-sync.php
+```
+
+Der Befehl ist für einen geplanten CLI-Lauf geeignet. Er liest den bestätigten
+Cursor aus der WaWi und bearbeitet eine begrenzte Zahl von Seiten pro Lauf.
+Ein Konflikt hält den Import an. Korrigieren Sie die Zuordnung oder klären
+Sie den Konflikt in der WaWi und starten Sie denselben Lauf erneut. Ein
+erneuter Abruf übernimmt dieselbe Revision nur einmal.
+
+### Deaktivierung und Rückbau
+
+Stoppen Sie den Dispatcher, entfernen Sie den Konfigurationspfad der
+TimeApp-Quelle und widerrufen Sie den Import-Schlüssel beim Empfänger. Der
+Leseendpunkt liefert ohne aktivierte Quellkonfiguration HTTP 404. Bewahren
+Sie abgeschlossene Freigaben, veröffentlichte Revisionen und den bestätigten
+Import-Cursor bei einem Code-Rückbau auf. Nach erneutem Aktivieren können
+Sie zwischenzeitlich festgeschriebene Abschlüsse gezielt freigeben.
+
 ## Backup-Hinweise
 
 ### Personalaktendateien in Phase 2B
