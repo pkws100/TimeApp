@@ -33,6 +33,8 @@ final class PushReminderService
         $summary = [
             'checked_at' => $now->format(DATE_ATOM),
             'dry_run' => $dryRun,
+            'enabled' => (bool) ($settings['enabled'] && $settings['reminder_enabled']),
+            'configuration_error' => false,
             'candidates' => 0,
             'sent' => 0,
             'skipped' => 0,
@@ -47,6 +49,7 @@ final class PushReminderService
         }
 
         if (!$dryRun && !$this->notificationService->isConfigured()) {
+            $summary['configuration_error'] = true;
             $summary['messages'][] = 'VAPID ist nicht vollstaendig konfiguriert.';
 
             return $summary;

@@ -141,7 +141,7 @@ final class AccountingClosureService
                 throw new InvalidArgumentException(implode(' ', $validation['errors']));
             }
 
-            $items = $this->snapshotRows($this->activeRows($selection));
+            $items = $this->snapshotRows($this->activeRows($selection), true);
             [$periodStart, $periodEnd] = $this->periodBounds($selection, $items);
 
             $this->assertNoLockedTimesheets($items);
@@ -515,12 +515,16 @@ final class AccountingClosureService
         ]);
     }
 
-    private function snapshotRows(array $rows): array
+    private function snapshotRows(array $rows, bool $finalizing = false): array
     {
         $items = [];
         $assessments = $this->pauses !== null && $this->connection->columnExists('accounting_closure_items', 'pause_assessment_json')
             ? $this->pauses->assessmentsForEntries($rows)
             : [];
+        $approvedMinutes = $finalizing && $this->approvedTimes !== null && $this->pauses !== null
+            && $this->connection->columnExists('accounting_closure_items', 'approved_work_minutes')
+            && $this->connection->columnExists('wawi_approved_time_events', 'approved_work_minutes')
+            ? $this->pauses->approvedWorkMinutesForEntries($rows) : [];
 
         foreach ($rows as $row) {
             $item = [
@@ -551,6 +555,9 @@ final class AccountingClosureService
             if (isset($assessments[$item['timesheet_id']])) {
                 $item['pause_assessment'] = $assessments[$item['timesheet_id']];
             }
+            if (isset($approvedMinutes[$item['timesheet_id']])) {
+                $item['approved_work_minutes'] = $approvedMinutes[$item['timesheet_id']];
+            }
             $item['row_hash'] = $this->snapshotHash($item);
             $items[] = $item;
         }
@@ -564,6 +571,10 @@ final class AccountingClosureService
         unset($item['pause_assessment'], $item['credited_minutes'], $item['absence_reason_code']);
         $assessmentColumn = $assessment !== null ? ', pause_assessment_json' : '';
         $assessmentPlaceholder = $assessment !== null ? ', :pause_assessment_json' : '';
+        if (isset($item['approved_work_minutes'])) {
+            $assessmentColumn .= ', approved_work_minutes';
+            $assessmentPlaceholder .= ', :approved_work_minutes';
+        }
         if ($assessment !== null) {
             $item['pause_assessment_json'] = json_encode($assessment, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
         }

@@ -12,6 +12,7 @@ use App\Domain\Push\PushSubscriptionService;
 use App\Domain\Settings\DatabaseSettingsManager;
 use App\Domain\Users\UserWorkdayPolicy;
 use App\Infrastructure\Database\DatabaseConnection;
+use App\Infrastructure\Monitoring\ConnectStatusEvidence;
 
 require_once __DIR__ . '/../bootstrap/autoload.php';
 
@@ -39,7 +40,20 @@ $reminderService = new PushReminderService(
     new UserWorkdayPolicy()
 );
 
-$summary = $reminderService->sendDueReminders(null, $dryRun);
-fwrite(STDOUT, json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . PHP_EOL);
-
-exit(($summary['errors'] ?? 0) > 0 ? 1 : 0);
+$monitoringDir = $options === [] ? getenv('TIMEAPP_CONNECT_WORKER_STATUS_DIR') : false;
+$monitoringStatus = 'error';
+try {
+    $summary = $reminderService->sendDueReminders(null, $dryRun);
+    fwrite(STDOUT, json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . PHP_EOL);
+    $exitCode = ($summary['errors'] ?? 0) > 0 ? 1 : 0;
+    if (!$summary['enabled']) {
+        $monitoringStatus = 'not_applicable';
+    } elseif ($exitCode === 0 && !$summary['configuration_error']) {
+        $monitoringStatus = 'ok';
+    }
+} finally {
+    if (is_string($monitoringDir) && $monitoringDir !== '') {
+        ConnectStatusEvidence::write($monitoringDir, 'push-reminders', $monitoringStatus, time());
+    }
+}
+exit($exitCode);

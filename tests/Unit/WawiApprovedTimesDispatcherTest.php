@@ -120,6 +120,29 @@ final class WawiApprovedTimesDispatcherTest extends TestCase
         ];
     }
 
+    public function testV2DispatchesProofAndKeepsReceiverCursor(): void
+    {
+        $dispatcher = $this->dispatcher(['protocol_version' => 2]);
+        $proof = ['basis' => 'final_closure_pause_evidence', 'actual_work_minutes' => 60, 'accounted_work_minutes' => null];
+        $event = $this->entry(6) + ['work_evidence' => $proof];
+        $calls = 0;
+        $result = $dispatcher->run(function (string $method, string $url, array $headers, ?string $payload) use (&$calls, $event): array {
+            self::assertStringContainsString('/v2/', $url);
+            return match (++$calls) {
+                1 => $this->response(self::SCOPE + ['next_after' => 5]),
+                2 => $this->response(self::SCOPE + ['next_after' => 6, 'events' => [$event]]),
+                3 => (function () use ($method, $payload, $event): array {
+                    self::assertSame('POST', $method);
+                    self::assertSame([$event], json_decode($payload, true, flags: JSON_THROW_ON_ERROR)['events']);
+                    return $this->response(self::SCOPE + ['next_after' => 6, 'accepted' => 1, 'duplicates' => 0]);
+                })(),
+                4 => $this->response(self::SCOPE + ['next_after' => 6, 'events' => []]),
+                default => self::fail('Unexpected request after committed cursor.'),
+            };
+        });
+        self::assertSame(['status' => 'ok', 'next_after' => 6, 'accepted' => 1, 'duplicates' => 0, 'pages' => 1], $result);
+    }
+
     public function testBoundsPagesPerRun(): void
     {
         $dispatcher = $this->dispatcher();

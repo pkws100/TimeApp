@@ -14,7 +14,7 @@ const ini = process.env.TIMEAPP_CONNECT_TEST_PHP_INI;
 const phpArgs = ini ? ['-c', ini] : [];
 const run = promisify(execFile);
 
-async function probe(origin = '', statusDirectory = '') {
+async function probe(origin = '', statusDirectory = '', reminderWorkers = '') {
     const { stdout } = await run(php, [...phpArgs, '-r',
         '$probe = require "ops/connect/probe.php"; echo json_encode($probe(), JSON_THROW_ON_ERROR);'],
     {
@@ -23,6 +23,7 @@ async function probe(origin = '', statusDirectory = '') {
             ...process.env,
             TIMEAPP_CONNECT_APP_ORIGIN: origin,
             TIMEAPP_CONNECT_WORKER_STATUS_DIR: statusDirectory,
+            TIMEAPP_CONNECT_REMINDER_WORKERS: reminderWorkers,
         },
         timeout: 5000,
         windowsHide: true,
@@ -31,7 +32,7 @@ async function probe(origin = '', statusDirectory = '') {
     return JSON.parse(stdout);
 }
 
-test('TimeApp probe only emits bounded app and worker signals', async () => {
+test('TimeApp emits bounded app, database and worker signals', async () => {
     const statusDirectory = await mkdtemp(path.join(os.tmpdir(), 'timeapp-connect-health-'));
     const evidence = path.join(statusDirectory, 'worktime.json');
     let responseCode = 200;
@@ -52,8 +53,8 @@ test('TimeApp probe only emits bounded app and worker signals', async () => {
         assert.deepEqual(await probe(origin + '/unexpected'), { checks: { app: 'unknown' }, capabilities: ['app'] });
         assert.equal(requests, 0);
         assert.deepEqual(await probe(origin, statusDirectory), {
-            checks: { app: 'ok', time_worker: 'unknown' },
-            capabilities: ['app', 'time_worker'],
+            checks: { app: 'ok', db: 'unknown', time_worker: 'unknown', scheduler: 'unknown' },
+            capabilities: ['app', 'db', 'time_worker', 'scheduler'],
         });
 
         responseCode = 302;
@@ -68,7 +69,7 @@ test('TimeApp probe only emits bounded app and worker signals', async () => {
         const now = Math.floor(Date.now() / 1000);
         for (const status of ['ok', 'error', 'not_applicable']) {
             await writeFile(evidence, JSON.stringify({ observed_at: now, status }));
-            assert.deepEqual(await probe('', statusDirectory), { checks: { time_worker: status }, capabilities: ['time_worker'] });
+            assert.equal((await probe('', statusDirectory)).checks.time_worker, status);
         }
         await writeFile(evidence, JSON.stringify({ observed_at: now - 181, status: 'ok' }));
         assert.equal((await probe('', statusDirectory)).checks.time_worker, 'warning');
@@ -79,11 +80,40 @@ test('TimeApp probe only emits bounded app and worker signals', async () => {
         await writeFile(evidence, ' '.repeat(256) + JSON.stringify({ observed_at: now, status: 'ok' }));
         assert.equal((await probe('', statusDirectory)).checks.time_worker, 'unknown');
 
+        const dbEvidence = path.join(statusDirectory, 'db.json');
+        const pushEvidence = path.join(statusDirectory, 'push-reminders.json');
+        const personnelEvidence = path.join(statusDirectory, 'personnel-reminders.json');
+        try {
+            await writeFile(dbEvidence, JSON.stringify({ observed_at: now, status: 'ok' }));
+            await writeFile(evidence, JSON.stringify({ observed_at: now, status: 'not_applicable' }));
+            let checks = (await probe(origin, statusDirectory, 'disabled')).checks;
+            assert.equal(checks.db, 'ok');
+            assert.equal(checks.scheduler, 'ok');
+            assert.equal(checks.time_worker, 'not_applicable');
+            assert.equal(checks.reminders, 'not_applicable');
+
+            await writeFile(dbEvidence, JSON.stringify({ observed_at: now, status: 'error' }));
+            assert.equal((await probe(origin, statusDirectory)).checks.db, 'error');
+            await writeFile(evidence, JSON.stringify({ observed_at: now - 190, status: 'ok' }));
+            assert.equal((await probe(origin, statusDirectory)).checks.scheduler, 'warning');
+
+            await writeFile(pushEvidence, JSON.stringify({ observed_at: now, status: 'ok' }));
+            assert.equal((await probe(origin, statusDirectory, 'push')).checks.reminders, 'ok');
+            assert.equal((await probe(origin, statusDirectory, 'push,personnel')).checks.reminders, 'unknown');
+            await writeFile(personnelEvidence, JSON.stringify({ observed_at: now, status: 'error' }));
+            assert.equal((await probe(origin, statusDirectory, 'push,personnel')).checks.reminders, 'error');
+            await writeFile(personnelEvidence, JSON.stringify({ observed_at: now - 172810, status: 'ok' }));
+            assert.equal((await probe(origin, statusDirectory, 'push,personnel')).checks.reminders, 'warning');
+            assert.equal((await probe(origin, statusDirectory, 'push,unregistered')).checks.reminders, 'unknown');
+        } finally {
+            await Promise.all([dbEvidence, pushEvidence, personnelEvidence].map(file => rm(file, { force: true })));
+        }
+
         if (process.platform === 'linux') {
             // The recorder uses a private Linux directory and atomic replacement.
             const command = String.raw`
-                require 'src/Infrastructure/Monitoring/ConnectWorktimeStatus.php';
-                App\Infrastructure\Monitoring\ConnectWorktimeStatus::write($argv[1], 'ok', time());
+                require 'src/Infrastructure/Monitoring/ConnectStatusEvidence.php';
+                App\Infrastructure\Monitoring\ConnectStatusEvidence::write($argv[1], 'worktime', 'ok', time());
             `;
             for (let attempt = 0; attempt < 2; attempt += 1) {
                 await run(php, [...phpArgs, '-r', command, '--', statusDirectory],

@@ -6,15 +6,16 @@ namespace App\Infrastructure\Monitoring;
 
 use Throwable;
 
-final class ConnectWorktimeStatus
+final class ConnectStatusEvidence
 {
-    public static function write(string $directory, string $status, int $now): void
+    public static function write(string $directory, string $check, string $status, int $now): void
     {
         $temporary = null;
         $stream = null;
         try {
             // Only a separately provisioned directory may hold the evidence.
             if ($directory === '' || str_contains($directory, "\0") || is_link($directory)
+                || !in_array($check, ['worktime', 'db', 'push-reminders', 'personnel-reminders'], true)
                 || !in_array($status, ['ok', 'error', 'not_applicable'], true) || $now <= 0) {
                 return;
             }
@@ -31,11 +32,11 @@ final class ConnectWorktimeStatus
             if ($permissions === false || ($permissions & 0022) !== 0) {
                 return;
             }
-            $file = $path . '/worktime.json';
+            $file = $path . '/' . $check . '.json';
             if (is_link($file)) {
                 return;
             }
-            $candidate = $path . '/.worktime-' . bin2hex(random_bytes(12));
+            $candidate = $path . '/.connect-evidence-' . bin2hex(random_bytes(12));
             $data = json_encode(['observed_at' => $now, 'status' => $status], JSON_THROW_ON_ERROR) . "\n";
             $mask = umask(0027);
             try {

@@ -14,6 +14,7 @@ use App\Domain\Settings\DatabaseSettingsManager;
 use App\Domain\Settings\SettingsSecretService;
 use App\Domain\Settings\SmtpMailService;
 use App\Infrastructure\Database\DatabaseConnection;
+use App\Infrastructure\Monitoring\ConnectStatusEvidence;
 
 require_once __DIR__ . '/../bootstrap/autoload.php';
 
@@ -42,7 +43,20 @@ $reminderService = new PersonnelReminderService(
     (string) $config->get('app.timezone', 'Europe/Berlin')
 );
 
-$summary = $reminderService->sendDueReminders(null, $dryRun);
-fwrite(STDOUT, json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . PHP_EOL);
-
-exit(($summary['errors'] ?? 0) > 0 ? 1 : 0);
+$monitoringDir = $options === [] ? getenv('TIMEAPP_CONNECT_WORKER_STATUS_DIR') : false;
+$monitoringStatus = 'error';
+try {
+    $summary = $reminderService->sendDueReminders(null, $dryRun);
+    fwrite(STDOUT, json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . PHP_EOL);
+    $exitCode = ($summary['errors'] ?? 0) > 0 ? 1 : 0;
+    if ($exitCode === 0 && is_string($monitoringDir) && $monitoringDir !== ''
+        && $connection->tableExists('user_events') && $connection->tableExists('personnel_event_types')
+        && $connection->tableExists('user_event_reminders')) {
+        $monitoringStatus = 'ok';
+    }
+} finally {
+    if (is_string($monitoringDir) && $monitoringDir !== '') {
+        ConnectStatusEvidence::write($monitoringDir, 'personnel-reminders', $monitoringStatus, time());
+    }
+}
+exit($exitCode);

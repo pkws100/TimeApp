@@ -21,7 +21,7 @@ use App\Domain\WorkTime\WorkTimePreviewService;
 use App\Domain\WorkTime\WorkTimePushChannel;
 use App\Domain\WorkTime\WorkTimeReconciliationQueue;
 use App\Infrastructure\Database\DatabaseConnection;
-use App\Infrastructure\Monitoring\ConnectWorktimeStatus;
+use App\Infrastructure\Monitoring\ConnectStatusEvidence;
 
 require_once __DIR__ . '/../bootstrap/autoload.php';
 (new EnvironmentLoader())->load(base_path('.env'));
@@ -49,6 +49,15 @@ $service->setReconciliationQueue($queue);
 $monitoringDir = is_array($options) && array_diff(array_keys($options), ['batch-size']) === []
     ? getenv('TIMEAPP_CONNECT_WORKER_STATUS_DIR')
     : false;
+if (is_string($monitoringDir) && $monitoringDir !== '') {
+    $databaseState = 'error';
+    try {
+        $databaseState = (string) $connection->fetchColumn('SELECT 1') === '1' ? 'ok' : 'error';
+    } catch (Throwable) {
+        // The regular worker still handles its database failure independently.
+    }
+    ConnectStatusEvidence::write($monitoringDir, 'db', $databaseState, time());
+}
 $monitoringStatus = 'error';
 $exitCode = 1;
 try {
@@ -75,6 +84,6 @@ try {
     fwrite(STDERR, 'Work-time worker failed: ' . get_class($exception) . PHP_EOL);
 }
 if (is_string($monitoringDir) && $monitoringDir !== '' && $monitoringStatus !== null) {
-    ConnectWorktimeStatus::write($monitoringDir, $monitoringStatus, time());
+    ConnectStatusEvidence::write($monitoringDir, 'worktime', $monitoringStatus, time());
 }
 exit($exitCode);

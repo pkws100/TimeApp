@@ -12,6 +12,7 @@ use RuntimeException;
 final class ApprovedTimeFeedController
 {
     public const PATH = '/api/v1/integrations/wawi/approved-times';
+    public const PATH_V2 = '/api/v2/integrations/wawi/approved-times';
     private const HEADERS = ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];
 
     public function __construct(private ?ApprovedTimeExportService $export)
@@ -48,7 +49,7 @@ final class ApprovedTimeFeedController
         }
 
         try {
-            return Response::json($this->export->feed($after, $limit), 200, self::HEADERS);
+            return Response::json($this->export->feed($after, $limit, $request->path() === self::PATH_V2), 200, self::HEADERS);
         } catch (RuntimeException $error) {
             return Response::json(['error' => 'service_unavailable'], 503, self::HEADERS);
         }

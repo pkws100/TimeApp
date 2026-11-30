@@ -160,7 +160,7 @@ require_once __DIR__ . '/autoload.php';
 $personnelHttp = PersonnelSyntheticHttpBoundary::discover();
 
 $request = Request::capture();
-$isApprovedTimesFeed = $request->path() === ApprovedTimeFeedController::PATH;
+$isApprovedTimesFeed = in_array($request->path(), [ApprovedTimeFeedController::PATH, ApprovedTimeFeedController::PATH_V2], true);
 if ($personnelHttp === null && PersonnelSyntheticHttpBoundary::isRequested()) {
     return [$request, new Router()];
 }
@@ -234,7 +234,9 @@ if ($personnelHttp === null && env('PERSONNEL_HTTP_MODE') !== 'production_beta'
 }
 if ($isApprovedTimesFeed) {
     $router = new Router();
-    $router->get(ApprovedTimeFeedController::PATH, [new ApprovedTimeFeedController($approvedTimeExportService), 'index']);
+    $controller = new ApprovedTimeFeedController($approvedTimeExportService);
+    $router->get(ApprovedTimeFeedController::PATH, [$controller, 'index']);
+    $router->get(ApprovedTimeFeedController::PATH_V2, [$controller, 'index']);
     return [$request, $router];
 }
 

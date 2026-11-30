@@ -25,15 +25,17 @@ final class ApprovedTimeExportService
         }
     }
 
-    public function feed(int $after, int $limit): array
+    public function feed(int $after, int $limit, bool $withEvidence = false): array
     {
         $this->assertAvailable();
         if ($after < 0 || $limit < 1 || $limit > 100) {
             throw new InvalidArgumentException('Ungültiger Leseabschnitt.');
         }
 
+        $evidence = $withEvidence && $this->connection->columnExists('wawi_approved_time_events', 'approved_work_minutes');
         $rows = $this->connection->fetchAll(
-            'SELECT id, timesheet_id, revision, operation, project_id, worker_id, work_date, minutes
+            'SELECT id, timesheet_id, revision, operation, project_id, worker_id, work_date, minutes'
+                . ($evidence ? ', approved_work_minutes' : '') . '
              FROM wawi_approved_time_events
              WHERE tenant = :tenant AND source = :source AND id > :after
              ORDER BY id ASC LIMIT ' . $limit,
@@ -52,6 +54,13 @@ final class ApprovedTimeExportService
                 'work_date' => $row['work_date'],
                 'minutes' => (int) $row['minutes'],
             ];
+            if ($evidence && $row['approved_work_minutes'] !== null) {
+                $events[array_key_last($events)]['work_evidence'] = [
+                    'basis' => 'final_closure_pause_evidence',
+                    'actual_work_minutes' => (int) $row['approved_work_minutes'],
+                    'accounted_work_minutes' => null,
+                ];
+            }
         }
 
         return $this->scope() + ['events' => $events, 'next_after' => $after];
@@ -74,13 +83,17 @@ final class ApprovedTimeExportService
             throw new RuntimeException('Die WaWi-Freigabe erfordert einen berechtigten Abschlussvorgang.');
         }
         $this->finalClosure($closureId);
+        $evidence = $this->connection->columnExists('wawi_approved_time_events', 'approved_work_minutes')
+            && $this->connection->columnExists('accounting_closure_items', 'approved_work_minutes');
+        $evidenceColumn = $evidence ? ', approved_work_minutes' : '';
+        $evidenceValue = $evidence ? ', i.approved_work_minutes' : '';
         $statement = $pdo->prepare(
             "INSERT INTO wawi_approved_time_events (
                 tenant, source, closure_id, timesheet_id, revision, operation, project_id, worker_id, work_date, minutes,
-                actor_user_id, reason, created_at
+                actor_user_id, reason, created_at$evidenceColumn
              )
              SELECT :tenant, :source, i.closure_id, i.timesheet_id, 1, 'upsert', i.project_id, i.user_id,
-                    i.work_date, i.net_minutes, :actor, 'Freigabe aus festgeschriebenem Abschluss', UTC_TIMESTAMP()
+                    i.work_date, i.net_minutes, :actor, 'Freigabe aus festgeschriebenem Abschluss', UTC_TIMESTAMP()$evidenceValue
              FROM accounting_closure_items i
              LEFT JOIN wawi_approved_time_events e
                ON e.tenant = :prior_tenant AND e.source = :prior_source AND e.timesheet_id = i.timesheet_id AND e.revision = 1

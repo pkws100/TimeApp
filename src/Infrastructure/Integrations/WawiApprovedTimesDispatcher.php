@@ -58,7 +58,7 @@ final class WawiApprovedTimesDispatcher
         }
 
         $required = ['tenant', 'source', 'source_base_url', 'receiver_base_url', 'source_token', 'import_token'];
-        $optional = ['allow_loopback_source_http', 'ca_file'];
+        $optional = ['allow_loopback_source_http', 'ca_file', 'protocol_version'];
         $keys = array_keys($config);
         if (array_diff($required, $keys) || array_diff($keys, [...$required, ...$optional])) {
             throw new InvalidArgumentException('invalid_configuration');
@@ -75,6 +75,11 @@ final class WawiApprovedTimesDispatcher
         }
         if (hash_equals($config['source_token'], $config['import_token'])
             || (array_key_exists('allow_loopback_source_http', $config) && !is_bool($config['allow_loopback_source_http']))) {
+            throw new InvalidArgumentException('invalid_configuration');
+        }
+
+        $config += ['protocol_version' => 1];
+        if (!in_array($config['protocol_version'], [1, 2], true)) {
             throw new InvalidArgumentException('invalid_configuration');
         }
 
@@ -176,10 +181,11 @@ final class WawiApprovedTimesDispatcher
         $source = $endpoint === 'source';
         $method = $endpoint === 'receiver_import' ? 'POST' : 'GET';
         $base = $this->config[$source ? 'source_base_url' : 'receiver_base_url'];
+        $version = 'v' . $this->config['protocol_version'];
         $path = match ($endpoint) {
-            'source' => '/api/v1/integrations/wawi/approved-times?after=' . $after . '&limit=' . self::PAGE_SIZE,
-            'receiver_cursor' => '/api/timeapp/v1/cursor',
-            'receiver_import' => '/api/timeapp/v1/import',
+            'source' => '/api/' . $version . '/integrations/wawi/approved-times?after=' . $after . '&limit=' . self::PAGE_SIZE,
+            'receiver_cursor' => '/api/timeapp/' . $version . '/cursor',
+            'receiver_import' => '/api/timeapp/' . $version . '/import',
         };
         $headers = [
             'Accept: application/json',
@@ -236,8 +242,22 @@ final class WawiApprovedTimesDispatcher
 
     private function assertEvent(mixed $event, int $after): void
     {
-        if (!is_array($event) || count($event) !== count(self::EVENT_KEYS)
-            || array_diff(self::EVENT_KEYS, array_keys($event))) {
+        if (!is_array($event)) {
+            throw new RuntimeException('invalid_response');
+        }
+        $keys = self::EVENT_KEYS;
+        if ($this->config['protocol_version'] === 2 && array_key_exists('work_evidence', $event)) {
+            $keys[] = 'work_evidence';
+            $proof = $event['work_evidence'];
+            if (($event['operation'] ?? null) !== 'upsert' || ($event['revision'] ?? null) !== 1
+                || !is_array($proof) || count($proof) !== 3
+                || ($proof['basis'] ?? null) !== 'final_closure_pause_evidence'
+                || !$this->isCount($proof['actual_work_minutes'] ?? null, 1440)
+                || !array_key_exists('accounted_work_minutes', $proof) || $proof['accounted_work_minutes'] !== null) {
+                throw new RuntimeException('invalid_response');
+            }
+        }
+        if (count($event) !== count($keys) || array_diff($keys, array_keys($event))) {
             throw new RuntimeException('invalid_response');
         }
         if (!is_int($event['sequence']) || $event['sequence'] <= $after || !is_int($event['revision']) || $event['revision'] < 1

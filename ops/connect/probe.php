@@ -49,21 +49,52 @@ return static function (): array {
         }
     }
 
+    $readEvidence = static function (string $directory, string $check, int $maxAge, int $now): string {
+        $statusFile = $directory . '/' . $check . '.json';
+        clearstatcache(true, $statusFile);
+        if (is_link($directory) || is_link($statusFile) || !is_file($statusFile)) {
+            return 'unknown';
+        }
+        $bytes = @file_get_contents($statusFile, false, null, 0, 257);
+        $status = is_string($bytes) && strlen($bytes) <= 256 ? json_decode($bytes, true, 4) : null;
+        if (!is_array($status) || count($status) !== 2
+            || !is_int($status['observed_at'] ?? null) || $status['observed_at'] <= 0
+            || $status['observed_at'] > $now
+            || !in_array($status['status'] ?? null, ['ok', 'error', 'not_applicable'], true)) {
+            return 'unknown';
+        }
+
+        return $now - $status['observed_at'] > $maxAge ? 'warning' : $status['status'];
+    };
+
+    $now = time();
     $statusDir = getenv('TIMEAPP_CONNECT_WORKER_STATUS_DIR');
     if (is_string($statusDir) && $statusDir !== '') {
-        $checks['time_worker'] = 'unknown';
-        $statusFile = $statusDir . '/worktime.json';
-        clearstatcache(true, $statusFile);
-        if (!is_link($statusFile) && is_file($statusFile)) {
-            $bytes = @file_get_contents($statusFile, false, null, 0, 257);
-            if (is_string($bytes) && strlen($bytes) <= 256) {
-                $status = json_decode($bytes, true, 4);
-                $now = time();
-                if (is_array($status) && count($status) === 2
-                    && is_int($status['observed_at'] ?? null) && $status['observed_at'] > 0
-                    && $status['observed_at'] <= $now
-                    && in_array($status['status'] ?? null, ['ok', 'error', 'not_applicable'], true)) {
-                    $checks['time_worker'] = $now - $status['observed_at'] > 180 ? 'warning' : $status['status'];
+        $checks['db'] = $readEvidence($statusDir, 'db', 180, $now);
+        if ($checks['db'] === 'not_applicable') {
+            $checks['db'] = 'unknown';
+        }
+        $checks['time_worker'] = $readEvidence($statusDir, 'worktime', 180, $now);
+        // Even when work-time policy is off, the scheduled job confirms its cycle.
+        $checks['scheduler'] = $checks['time_worker'] === 'not_applicable' ? 'ok' : $checks['time_worker'];
+    }
+
+    $reminders = getenv('TIMEAPP_CONNECT_REMINDER_WORKERS');
+    if ($reminders === 'disabled') {
+        $checks['reminders'] = 'not_applicable';
+    } elseif (is_string($reminders) && $reminders !== '') {
+        $checks['reminders'] = 'unknown';
+        $workers = explode(',', $reminders);
+        if (is_string($statusDir) && $statusDir !== '' && array_diff($workers, ['push', 'personnel']) === []) {
+            $states = [];
+            foreach (array_unique($workers) as $worker) {
+                $state = $readEvidence($statusDir, $worker . '-reminders', $worker === 'push' ? 900 : 172800, $now);
+                $states[$state === 'not_applicable' ? 'unknown' : $state] = true;
+            }
+            foreach (['error', 'warning', 'unknown', 'ok'] as $state) {
+                if (isset($states[$state])) {
+                    $checks['reminders'] = $state;
+                    break;
                 }
             }
         }

@@ -133,6 +133,38 @@ final class TimesheetPauseService
         return is_string($first) ? $first : null;
     }
 
+    /** Immutable export evidence must be scoped to one booking, never a day total. */
+    public function approvedWorkMinutesForEntries(array $entries): array
+    {
+        if (!$this->available()) {
+            return [];
+        }
+        $work = array_filter($entries, static fn (array $entry): bool => $entry['entry_type'] === 'work'
+            && !empty($entry['start_time']) && !empty($entry['end_time']));
+        $ids = array_column($work, 'id');
+        $breaks = $this->groupedBreaks($ids);
+        $snapshots = $this->snapshots($ids);
+        $result = [];
+        foreach ($work as $entry) {
+            $id = (int) $entry['id'];
+            $evidence = $breaks[$id] ?? [];
+            foreach ($evidence as $pause) {
+                if (isset($pause['break_started_at']) && empty($pause['break_ended_at'])) {
+                    continue 2;
+                }
+            }
+            $policy = $snapshots[$id] ?? null;
+            $legacy = max(0, (int) $entry['break_minutes'] - $this->workday->completedBreakMinutes($evidence));
+            $entry['breaks'] = $evidence;
+            $entry['legacy_deduction_minutes'] = $legacy;
+            $minutes = $this->calculator->assess([$entry], $policy ?? [])['actual_work_minutes'];
+            if ($minutes !== null && $minutes <= 1440) {
+                $result[$id] = $minutes;
+            }
+        }
+        return $result;
+    }
+
     /** Return the same day assessment for each selected, active work booking. */
     public function assessmentsForEntries(array $entries): array
     {

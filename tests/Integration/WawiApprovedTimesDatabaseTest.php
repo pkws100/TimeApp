@@ -8,6 +8,8 @@ use App\Domain\Exports\AccountingClosureService;
 use App\Domain\Exports\ApprovedTimeExportConfiguration;
 use App\Domain\Exports\ApprovedTimeExportService;
 use App\Domain\Timesheets\AdminBookingService;
+use App\Domain\Timesheets\PausePolicyService;
+use App\Domain\Timesheets\TimesheetPauseService;
 use App\Domain\Timesheets\TimesheetCalculator;
 use App\Http\Controllers\ApprovedTimeFeedController;
 use App\Http\Request;
@@ -76,6 +78,52 @@ final class WawiApprovedTimesDatabaseTest extends MariaDbTestCase
         );
         self::assertSame($worker, (int) $audit['actor_user_id']);
         self::assertSame('Fixture restored', $audit['reason']);
+    }
+
+    public function testV2UsesFrozenPerBookingEvidenceAndNeverReconstructsADayOrLegacyCorrection(): void
+    {
+        $worker = $this->createUser();
+        $first = $this->work($worker, $this->createProject(), '2026-07-02');
+        $second = $this->work($worker, $this->createProject(), '2026-07-02');
+        $openPause = $this->work($worker, $this->createProject(), '2026-07-03');
+        $connection = $this->connection();
+        $connection->execute("UPDATE timesheets SET start_time='06:22:00',end_time='08:00:00',
+            gross_minutes=98,break_minutes=15,net_minutes=55 WHERE id=:id", ['id' => $first]);
+        $connection->execute("UPDATE timesheets SET start_time='08:00:00',end_time='09:00:00',
+            gross_minutes=60,break_minutes=30,net_minutes=30 WHERE id=:id", ['id' => $second]);
+
+        $pauses = new TimesheetPauseService($connection, new PausePolicyService($connection));
+        $pauses->addInterval($first, $worker, '2026-07-02 07:00:00', '2026-07-02 07:15:00', 'manual', null);
+        $connection->execute('UPDATE timesheets SET break_minutes=0 WHERE id=:id', ['id' => $openPause]);
+        $pauses->addInterval($openPause, $worker, '2026-07-03 08:00:00', null, 'manual', null);
+        $closures = new AccountingClosureService($connection, new AdminBookingService($connection, new TimesheetCalculator()));
+        $export = $this->export();
+        $closures->setPauseService($pauses);
+        $closures->setApprovedTimeExportService($export);
+        $closure = $closures->createClosure(['type' => 'month', 'period' => '2026-07'], $worker)['closure'];
+
+        $v1 = array_column($export->feed(0, 100)['events'], null, 'external_id');
+        $v2 = $export->feed(0, 100, true);
+        $events = array_column($v2['events'], null, 'external_id');
+        $firstRef = 'timesheet:' . $first;
+        $secondRef = 'timesheet:' . $second;
+        self::assertCount(3, $events);
+        self::assertArrayNotHasKey('work_evidence', $events['timesheet:' . $openPause]);
+        self::assertSame(55, $v1[$firstRef]['minutes']);
+        self::assertSame(30, $v1[$secondRef]['minutes']);
+        self::assertArrayNotHasKey('work_evidence', $v1[$firstRef]);
+        self::assertArrayNotHasKey('work_evidence', $events[$secondRef]);
+        self::assertSame([
+            'basis' => 'final_closure_pause_evidence',
+            'actual_work_minutes' => 83,
+            'accounted_work_minutes' => null,
+        ], $events[$firstRef]['work_evidence']);
+        self::assertSame(2, $export->amend((int) $closure['id'], $first, 1, 'upsert', 60, 'Explicit booked net correction', $worker));
+        self::assertArrayNotHasKey('work_evidence', $export->feed($v2['next_after'], 100, true)['events'][0]);
+        self::assertSame($events[$firstRef], $export->feed($events[$firstRef]['sequence'] - 1, 1, true)['events'][0]);
+        self::assertSame($closure['snapshot_hash'], $connection->fetchColumn(
+            'SELECT snapshot_hash FROM accounting_closures WHERE id=:id', ['id' => $closure['id']]
+        ));
     }
 
     public function testReadRouteRejectsUnconfiguredTransportCredentialAndScope(): void

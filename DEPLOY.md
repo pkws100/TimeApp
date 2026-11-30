@@ -329,13 +329,22 @@ bin/deploy-prod-check.sh --apply
 TimeApp kann technische Prüfsignale an den PK-WS System Monitor melden.
 Der separate Connect-Client wird je Installation ausdrücklich gekoppelt und
 aktiviert. Er fragt das vorhandene `/app/login` ohne Anmeldung ab und prüft die
-TimeApp-Seitenstruktur. Die optionale Datei `worktime.json` enthält nur den
-Zeitpunkt und Zustand eines regulären Laufs des Arbeitszeitworkers. Bei einer
-frischen Meldung sind **OK**, **Fehler** und bei abgeschalteten
-Arbeitszeitfenstern **Nicht anwendbar** möglich. Eine Meldung älter als drei
-Minuten ergibt **Warnung**, eine fehlende oder ungültige Meldung **Unbekannt**.
-Als Nachweis zählen reguläre Läufe. Datenbankstatus, Sicherungen und andere
-Dienste erfordern eigene Nachweise.
+TimeApp-Seitenstruktur. Der reguläre Arbeitszeitjob hinterlegt in einem privaten
+Nachweisordner das Ergebnis von `SELECT 1` und den Zustand seines Arbeitszyklus.
+Ein erfolgreicher leerer Zyklus zählt ebenfalls. Dry-Runs und Wartungsläufe
+schreiben keine Nachweise. Sind Arbeitszeitfenster deaktiviert, bleibt ihr
+Arbeitszeitworker `not_applicable`, während ein frischer regulärer Lauf den
+Scheduler bestätigt. Nachweise älter als 180 Sekunden ergeben eine Warnung.
+
+Reguläre Erinnerungsjobs erfassen nur Zeitpunkt und technischen Zustand.
+Setzen Sie `TIMEAPP_CONNECT_REMINDER_WORKERS` auf `push`, `personnel`,
+`push,personnel` oder bei deaktivierten Erinnerungen auf `disabled`.
+Der Push-Nachweis altert nach 900 Sekunden, der Personal-Nachweis nach
+48 Stunden. Für deaktivierte Arbeitszeitfenster oder Erinnerungen bestätigen
+Sie die zugehörigen Prüffelder bei der Monitor-Registrierung als `not_applicable`.
+Das Overlay gibt dem optionalen regulären Push-Job den bisherigen
+Nachweisordner. Ein separat geplanter Personal-Erinnerungsjob benötigt
+denselben Ordner und `TIMEAPP_CONNECT_WORKER_STATUS_DIR`.
 
 ### Docker
 
@@ -466,6 +475,24 @@ einer Quelle dauerhaft für genau dieselbe TimeApp-Datenbank.
   "token_sha256": "HIER_SHA256_DES_LESE_TOKENS"
 }
 ```
+
+### Optionale WaWi-Fach-API v2
+
+Für v2 vor dem Wechsel koordiniert den Dispatcher pausieren und die additive
+Phinx-Migration `20261130120000` in TimeApp sowie das WaWi-Fachschema anwenden.
+Beide Schnittstellen verwenden die bestehenden Schlüssel und Cursor. Mit
+`"protocol_version": 2` in der privaten Dispatcher-Datei liest der Dispatcher
+`/api/v2/integrations/wawi/approved-times` und schreibt in den v2-Import der
+WaWi. Ohne Einstellung bleibt v1 aktiv. Den Cursor weder vorziehen noch
+zurücksetzen. Bestehende Ereignisse ändern sich beim Wechsel nicht.
+
+Der neue Nachweis bezieht sich auf eine einzelne Buchung aus einem neuen,
+finalen Abschluss. Buchungs-Nettozeit bleibt im Feld `minutes`. Der
+Nachweis berücksichtigt dokumentierte Pausen. Ein ungeklärter rechnerischer
+Pausenabzug liefert keinen tatsächlichen Minutenwert. Die betriebliche
+Anrechnung bleibt unbekannt, da TimeApp Arbeitszeitfenster als Vorschau
+führt. Historische Abschlüsse und manuelle Netto-Korrekturen werden
+rückwirkend nicht als Zeitnachweise umgedeutet.
 
 Der Leseendpunkt `GET /api/v1/integrations/wawi/approved-times` prüft
 `Authorization: Bearer`, `X-PKWS-Tenant` und `X-PKWS-Source`. Er verwendet

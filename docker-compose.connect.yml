@@ -4,6 +4,16 @@ services:
     networks:
       - timeapp-connect-probe
 
+  timeapp-scheduler:
+    environment:
+      TIMEAPP_CONNECT_WORKER_STATUS_DIR: /var/lib/timeapp-connect-evidence
+    volumes:
+      - type: bind
+        source: ${TIMEAPP_CONNECT_WORKER_STATUS_HOST_DIR:?Provision the private TimeApp worker-status directory}
+        target: /var/lib/timeapp-connect-evidence
+        bind:
+          create_host_path: false
+
   timeapp-worktime-scheduler:
     environment:
       TIMEAPP_CONNECT_WORKER_STATUS_DIR: /var/lib/timeapp-connect-evidence
@@ -30,6 +40,7 @@ services:
       PKWS_CONNECT_PRODUCT_HEALTH_FILE: /opt/pkws-connect-probe/probe.php
       PKWS_CONNECT_PRODUCT_REVISION_FILE: /var/lib/timeapp-connect-evidence/revision
       TIMEAPP_CONNECT_APP_ORIGIN: http://timeapp-web
+      TIMEAPP_CONNECT_REMINDER_WORKERS: ${TIMEAPP_CONNECT_REMINDER_WORKERS:-}
       TIMEAPP_CONNECT_WORKER_STATUS_DIR: /var/lib/timeapp-connect-evidence
     volumes:
       - type: bind
