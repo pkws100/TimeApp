@@ -11,6 +11,7 @@ use App\Domain\Files\DocumentStatusService;
 use App\Domain\Files\FileAttachmentService;
 use App\Domain\Projects\ProjectService;
 use App\Domain\Timesheets\AdminBookingService;
+use App\Domain\Timesheets\PendingWorkPunchService;
 use App\Domain\Timesheets\TimesheetGeoLocationService;
 use App\Domain\Timesheets\TimesheetSignatureService;
 use App\Domain\Users\UserService;
@@ -35,13 +36,18 @@ final class AdminBookingController
         private TimesheetGeoLocationService $geoLocationService,
         private AuthService $authService,
         private CsrfService $csrfService,
-        private ?TimesheetSignatureService $timesheetSignatureService = null
+        private ?TimesheetSignatureService $timesheetSignatureService = null,
+        private ?PendingWorkPunchService $pendingWorkPunchService = null
     ) {
     }
 
     public function index(Request $request): Response
     {
         $filters = $this->bookingService->normalizeFilters($request->query());
+        if ($request->query('view') === 'pending-punches' && $this->pendingWorkPunchService !== null) {
+            return $this->pendingPunches($filters, $this->pendingWorkPunchService->page($filters));
+        }
+
         $pagination = $this->bookingService->paginatedList($filters);
         $bookings = $this->withTimesheetAttachments($pagination['items']);
         $projects = $this->projectService->list('all');
@@ -70,6 +76,62 @@ final class AdminBookingController
             $content,
             '<script src="/assets/js/admin-absence-periods.js"></script>'
         ));
+    }
+
+    private function pendingPunches(array $filters, array $pagination): Response
+    {
+        $dateFrom = $this->e((string) ($filters['date_from'] ?? ''));
+        $dateTo = $this->e((string) ($filters['date_to'] ?? ''));
+        $userOptions = $this->userOptions($this->userService->list('all'), $filters['user_id']);
+        $pager = $this->paginationControls($pagination, array_intersect_key(
+            $filters,
+            array_flip(['date_from', 'date_to', 'user_id'])
+        ) + ['view' => 'pending-punches']);
+        $table = '<p>Für diese Filter liegen keine Stempelungen zur Klärung vor.</p>';
+        if ($pagination['items'] !== []) {
+            $rows = '';
+            foreach ($pagination['items'] as $entry) {
+                $employee = $this->e(trim($entry['first_name'] . ' ' . $entry['last_name']));
+                $project = $this->e(trim(($entry['project_number'] ?? '') . ' ' . ($entry['project_name'] ?? '')));
+                $stamp = $this->e($entry['stamp_at']);
+                if ($entry['stamp_utc'] !== null) {
+                    $stamp .= '<br><small class="muted">' . $this->e($entry['stamp_utc']) . ' UTC</small>';
+                }
+                $source = $entry['source'] === 'terminal' ? 'Terminal' : 'App';
+                if (!empty($entry['terminal_name'])) {
+                    $source .= ' · ' . $this->e($entry['terminal_name']);
+                }
+                $action = match ($entry['action']) {
+                    'check_in' => 'Check-in',
+                    'check_out' => 'Check-out',
+                    default => 'Richtung ungeklärt',
+                };
+                $rows .= '<tr><td>' . (int) $entry['id'] . '</td><td>' . $stamp . '</td><td>' . $employee . '</td><td>'
+                    . $source . '</td><td>' . $action . '</td><td>' . ($project === '' ? '–' : $project) . '</td></tr>';
+            }
+            $table = '<div class="table-scroll"><table><thead><tr><th scope="col">Beleg</th><th scope="col">Stempelzeit (Berlin)</th>'
+                . '<th scope="col">Mitarbeiter</th><th scope="col">Herkunft</th><th scope="col">Aktion</th><th scope="col">Projekt</th></tr></thead>'
+                . '<tbody>' . $rows . '</tbody></table></div>';
+        }
+
+        $content = <<<HTML
+<header class="page-header">
+    <div><h1>Stempelungen zur Klärung</h1><p>Die Liste dokumentiert Stempelungen, die bei der Erfassung keinem Einsatz eindeutig zugeordnet werden konnten. Bestätigte Arbeitszeiten lassen sich in der Tagesansicht des <a href="/admin/calendar">Kalenders</a> nachtragen.</p></div>
+    <div class="toolbar-actions"><a class="button button-secondary" href="/admin/bookings">Zu den Buchungen</a></div>
+</header>
+<section class="card stack">
+    <form method="get" action="/admin/bookings" class="form-grid">
+        <input type="hidden" name="view" value="pending-punches">
+        <label><span>Von</span><input type="date" name="date_from" value="{$dateFrom}"></label>
+        <label><span>Bis</span><input type="date" name="date_to" value="{$dateTo}"></label>
+        <label><span>Mitarbeiter</span><select name="user_id">{$userOptions}</select></label>
+        <button class="button" type="submit">Filter anwenden</button>
+    </form>
+</section>
+<section class="card stack">{$pager}{$table}</section>
+HTML;
+
+        return Response::html($this->view->render('Stempelungen zur Klärung', $content));
     }
 
     public function create(Request $request): Response
@@ -207,6 +269,8 @@ final class AdminBookingController
         $scopeSwitch = $this->scopeSwitch('/admin/bookings', (string) $filters['scope'], $filters);
         $openProjectAssignmentUrl = '/admin/bookings?scope=active&project_id=__none__&entry_type=work';
         $openIssuesUrl = '/admin/bookings?scope=active&issue=all';
+        $pendingPunchesLink = $this->pendingWorkPunchService === null ? ''
+            : '<a class="button button-secondary" href="/admin/bookings?view=pending-punches">Stempelungen zur Klärung</a>';
         $renderer = new BookingModalRenderer();
         $canManage = $this->authService->hasPermission('timesheets.manage');
         $canArchive = $this->authService->hasPermission('timesheets.archive');
@@ -284,6 +348,7 @@ HTML
     <div class="notice-actions">
         <a class="button button-secondary" href="{$this->e($openProjectAssignmentUrl)}">Offene Projektzuordnungen anzeigen</a>
         <a class="button button-secondary" href="{$this->e($openIssuesUrl)}">Fehlbuchungen anzeigen</a>
+        {$pendingPunchesLink}
     </div>
 </div>
 <section class="card stack">

@@ -70,6 +70,53 @@ final class WorkTimeHttpDatabaseTest extends MariaDbTestCase
         });
     }
 
+    public function testHistoricalWarningAndAnOfflineStampReceiptAreAvailableThroughAppAndAdmin(): void
+    {
+        $employee = $this->createUser();
+        $admin = $this->createUser();
+        $this->grant($employee, 'mitarbeiter');
+        $this->grant($admin, 'administrator', ['timesheets.view']);
+        $date = (new \DateTimeImmutable('-3 days', new \DateTimeZone('Europe/Berlin')))->format('Y-m-d');
+        $this->connection()->execute('INSERT INTO timesheets (user_id, work_date, start_time, entry_type, source)
+            VALUES (:first_employee, :first_date, "08:00", "work", "app"),
+                   (:second_employee, :second_date, "09:00", "work", "app")', [
+            'first_employee' => $employee, 'first_date' => $date, 'second_employee' => $employee, 'second_date' => $date,
+        ]);
+        $before = $this->connection()->fetchAll('SELECT * FROM timesheets ORDER BY id');
+
+        $this->withRouter(function (Router $router) use ($employee, $admin, $date, $before): void {
+            $_SESSION['auth']['user_id'] = $employee;
+            $day = $this->json($this->call($router, 'GET', '/api/v1/app/me/day'))['data'];
+            self::assertSame(2, $day['historical_open_work_entry_count']);
+            self::assertNull($day['active_work_entry']);
+            self::assertFalse($day['active_work_entry_conflict']);
+
+            $payload = [
+                'client_request_id' => 'offline-punch-http',
+                'action' => 'record_work_punch',
+                'punch_action' => 'check_out',
+                'work_date' => $date,
+                'punch_time' => '17:14',
+            ];
+            $first = $this->call($router, 'POST', '/api/v1/app/timesheets/sync', $payload);
+            self::assertSame(200, $first->status());
+            $receipt = $this->json($first)['data'];
+            self::assertSame('pending_review', $receipt['status']);
+            self::assertSame($date . ' 17:14:00', $receipt['punch']['stamp_at']);
+            self::assertSame('check_out', $receipt['punch']['action']);
+            $retry = $this->json($this->call($router, 'POST', '/api/v1/app/timesheets/sync', $payload + ['source' => 'terminal']));
+            self::assertSame($receipt, $retry['data']);
+            self::assertSame($before, $this->connection()->fetchAll('SELECT * FROM timesheets ORDER BY id'));
+
+            $_SESSION['auth']['user_id'] = $admin;
+            $report = $router->dispatch(new Request('GET', '/admin/bookings', ['view' => 'pending-punches'], [], [], [], []));
+            self::assertSame(200, $report->status());
+            $html = $this->body($report);
+            self::assertStringContainsString('Stempelungen zur Klärung', $html);
+            self::assertStringContainsString($date . ' 17:14:00', $html);
+        });
+    }
+
     public function testSupervisorCannotAssignUnknownEmployeeOrGrantOwnScope(): void
     {
         $supervisor = $this->createUser();

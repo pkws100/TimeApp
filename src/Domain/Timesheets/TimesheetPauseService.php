@@ -88,16 +88,19 @@ final class TimesheetPauseService
         return $byId;
     }
 
-    public function openCarryover(int $userId, string $today): ?array
+    public function openCarryover(int $userId, string $today, ?DateTimeImmutable $now = null): ?array
     {
         if (!$this->connection->tableExists('timesheet_pause_policy_snapshots')) {
             return null;
         }
+        $now ??= new DateTimeImmutable('now', new DateTimeZone('Europe/Berlin'));
         $open = $this->connection->fetchAll('SELECT t.*, p.name AS project_name, s.timesheet_id AS pause_policy_entry
             FROM timesheets t LEFT JOIN timesheet_pause_policy_snapshots s ON s.timesheet_id = t.id
             LEFT JOIN projects p ON p.id = t.project_id
             WHERE t.user_id = :id AND ' . LiveWorkSession::isOpenSql('t') . '
-            ORDER BY t.id LIMIT 2', ['id' => $userId, 'live_reference_date' => $today]);
+            AND ' . LiveWorkSession::overlapsStampSql('t') . '
+            ORDER BY t.id LIMIT 2', ['id' => $userId, 'live_reference_date' => $today]
+                + LiveWorkSession::stampBindings($today, $now->format('H:i:s')));
         if (count($open) !== 1 || $open[0]['pause_policy_entry'] === null || $open[0]['work_date'] >= $today) {
             return null;
         }

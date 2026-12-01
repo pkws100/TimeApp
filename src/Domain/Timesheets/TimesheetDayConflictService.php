@@ -33,7 +33,8 @@ final class TimesheetDayConflictService
         ?string $startTime,
         ?string $endTime,
         ?int $excludeTimesheetId = null,
-        ?DateTimeImmutable $now = null
+        ?DateTimeImmutable $now = null,
+        bool $liveStamp = false
     ): void {
         if ($startTime === null || $startTime === '') {
             return;
@@ -55,6 +56,16 @@ final class TimesheetDayConflictService
             'live_reference_date' => LiveWorkSession::referenceDate($workDate, $now),
         ];
         $endingBefore = '';
+        $openWindow = '';
+        if ($liveStamp) {
+            $bindings['open_previous_date'] = $bindings['previous_date'];
+            $bindings['open_candidate_start'] = $bindings['candidate_start'];
+            $openWindow = ' AND t.work_date >= :open_previous_date AND ' . LiveWorkSession::possibleEndSql('t') . ' > :open_candidate_start';
+            if ($open) {
+                $bindings['open_last_date'] = $workDate;
+                $openWindow .= ' AND t.work_date <= :open_last_date';
+            }
+        }
         if (!$open) {
             $bindings['last_date'] = $now->setTimestamp($end)->format('Y-m-d');
             $bindings['candidate_end'] = $now->setTimestamp($end)->format('Y-m-d H:i:s');
@@ -65,7 +76,7 @@ final class TimesheetDayConflictService
             'SELECT t.id FROM timesheets t
              WHERE t.user_id = :user_id AND t.id <> :excluded_id
                AND t.entry_type = "work" AND COALESCE(t.is_deleted, 0) = 0 AND t.start_time IS NOT NULL
-               AND ((t.end_time IS NULL AND ' . LiveWorkSession::isCurrentSql('t.user_id', 't.work_date') . ')
+               AND ((t.end_time IS NULL AND ' . LiveWorkSession::isCurrentSql('t.user_id', 't.work_date') . $openWindow . ')
                     OR (t.end_time <> t.start_time AND t.work_date >= :previous_date
                         AND ' . TimesheetOverlap::endSql('t') . ' > :candidate_start))'
                 . $endingBefore . ' LIMIT 1',

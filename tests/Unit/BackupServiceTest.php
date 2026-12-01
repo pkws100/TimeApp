@@ -187,6 +187,30 @@ final class BackupServiceTest extends TestCase
         }
     }
 
+    public function testValidateImportAllowsPendingPunchTableToBeAbsentOnlyFromEarlierSchemas(): void
+    {
+        $tables = ['pending_work_punches', 'users', 'wawi_approved_time_events'];
+        $service = $this->backupServiceExpectingTables($tables);
+        $archiveTables = ['users', 'wawi_approved_time_events'];
+        $manifest = $this->validManifest([
+            'schema_version' => '20261130120000_wawi_approved_work_evidence',
+            'database' => ['tables' => $this->manifestTables($archiveTables)],
+        ]);
+        $files = $this->databaseFilesForTables($archiveTables);
+        $previous = $this->zipWithManifest($manifest, $files, false);
+        $current = $this->zipWithManifest(array_replace($manifest, ['schema_version' => $this->currentSchemaVersion()]), $files, false);
+
+        try {
+            self::assertTrue($service->validateImport(['tmp_name' => $previous])['ok']);
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage('Die Tabellenliste im Backup passt nicht zum aktuellen System.');
+            $service->validateImport(['tmp_name' => $current]);
+        } finally {
+            unlink($previous);
+            unlink($current);
+        }
+    }
+
     public function testValidateImportRejectsMissingAccountJournalTable(): void
     {
         $expectedTables = ['employee_account_cutovers', 'time_account_entries', 'users', 'vacation_account_entries'];

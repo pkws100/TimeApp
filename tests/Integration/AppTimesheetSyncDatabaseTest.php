@@ -55,7 +55,58 @@ final class AppTimesheetSyncDatabaseTest extends TestCase
             self::assertSame(2, (int) $connection->fetchColumn('SELECT COUNT(*) FROM timesheets'));
 
             $this->expectException(WorkSessionConflict::class);
-            $service->sync($userId, array_replace($checkIn, ['client_request_id' => 'another-in', 'work_date' => '2026-06-03']));
+            $service->sync($userId, array_replace($checkIn, ['client_request_id' => 'another-in', 'start_time' => '08:00']));
+        });
+    }
+
+    public function testOlderOpenBookingsStayUnchangedWhileNewStampAndCheckoutAreAccepted(): void
+    {
+        $this->withScratchDatabase(function (DatabaseConnection $connection): void {
+            [$userId, $projectId] = $this->seedAssignedUserAndProject($connection, 'open-history');
+            $connection->execute('ALTER TABLE timesheets ADD SYSTEM VERSIONING');
+            $connection->execute('INSERT INTO timesheets (user_id, work_date, start_time, note)
+                VALUES (:first_user, "2026-06-01", "09:00", "Offener Einsatz"),
+                       (:second_user, "2026-06-03", "08:00", "Offener Einsatz am Vortag")',
+                ['first_user' => $userId, 'second_user' => $userId]);
+            $history = static fn (): array => $connection->fetchAll(
+                'SELECT *, ROW_START, ROW_END FROM timesheets FOR SYSTEM_TIME ALL WHERE work_date < "2026-06-04" ORDER BY id, ROW_START'
+            );
+            $before = $history();
+            self::assertCount(2, $before);
+
+            $service = $this->createSyncService($connection);
+            $stamp = [
+                'client_request_id' => 'new-check-in',
+                'action' => 'check_in',
+                'work_date' => '2026-06-04',
+                'project_id' => $projectId,
+                'start_time' => '08:00',
+            ];
+            $checkIn = $service->sync($userId, $stamp);
+            self::assertSame('08:00:00', $checkIn['timesheet']['start_time']);
+            self::assertNull($checkIn['timesheet']['end_time']);
+            self::assertSame($checkIn, $service->sync($userId, $stamp));
+
+            try {
+                $service->sync($userId, array_replace($stamp, ['client_request_id' => 'same-day-duplicate', 'start_time' => '08:05']));
+                self::fail('A second current check-in must not create concurrent work.');
+            } catch (WorkSessionConflict $exception) {
+                self::assertSame('active_work_session', $exception->reason);
+            }
+
+            $close = [
+                'client_request_id' => 'new-check-out',
+                'action' => 'check_out',
+                'work_date' => '2026-06-04',
+                'expected_timesheet_id' => $checkIn['timesheet']['id'],
+                'end_time' => '10:15',
+            ];
+            $checkout = $service->sync($userId, $close);
+            self::assertSame($checkIn['timesheet']['id'], $checkout['timesheet']['id']);
+            self::assertSame('10:15:00', $checkout['timesheet']['end_time']);
+            self::assertSame(135, $checkout['timesheet']['net_minutes']);
+            self::assertSame($checkout, $service->sync($userId, $close));
+            self::assertSame($before, $history());
         });
     }
 
@@ -67,8 +118,9 @@ final class AppTimesheetSyncDatabaseTest extends TestCase
             [$otherUserId] = $this->seedAssignedUserAndProject($connection, 'other-cutover');
             foreach (['draft', 'revised', 'future', 'foreign', 'inactive', 'inconsistent', 'notyet'] as $case) {
                 [$userId] = $this->seedAssignedUserAndProject($connection, $case);
+                $openDate = $case === 'future' ? (new \DateTimeImmutable($futureDate))->modify('-1 day')->format('Y-m-d') : '2026-06-01';
                 $connection->execute('INSERT INTO timesheets (user_id, work_date, start_time)
-                    VALUES (:user, "2026-06-01", "08:00")', ['user' => $userId]);
+                    VALUES (:user, :open_date, "08:00")', ['user' => $userId, 'open_date' => $openDate]);
                 $connection->execute('INSERT INTO employee_account_cutovers (user_id, active_final_user_id, status, effective_from)
                     VALUES (:user, :active_user, :status, :effective_from)', [
                     'user' => $case === 'foreign' ? $otherUserId : $userId,

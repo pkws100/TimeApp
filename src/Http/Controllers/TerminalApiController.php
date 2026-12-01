@@ -62,6 +62,14 @@ final class TerminalApiController
             $response = $this->punchService->scan($terminal, $request->input());
             $status = (int) ($response['http_status'] ?? 200);
             unset($response['http_status']);
+            if (($response['ok'] ?? null) === false && in_array($response['code'] ?? null, [
+                'active_work_session',
+                'ambiguous_work_session',
+                'overlapping_work_session',
+            ], true)) {
+                // Existing terminals quarantine a 2xx scan with ok:false and keep the queue available.
+                $status = 200;
+            }
 
             return Response::json($response, $status);
         } catch (\Throwable $exception) {

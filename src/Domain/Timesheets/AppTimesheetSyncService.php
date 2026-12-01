@@ -86,7 +86,7 @@ final class AppTimesheetSyncService
 
         $action = trim((string) ($payload['action'] ?? ''));
 
-        $actions = ['check_in', 'check_out', 'pause', 'pause_start', 'pause_end', 'pause_record', 'day_close', 'select_project', 'upsert'];
+        $actions = ['check_in', 'check_out', 'pause', 'pause_start', 'pause_end', 'pause_record', 'day_close', 'select_project', 'upsert', 'record_work_punch'];
         if ($this->workTimePresenceService?->enabled()) {
             $actions = [...$actions, 'work_start', 'presence_end'];
         }
@@ -126,6 +126,10 @@ final class AppTimesheetSyncService
         if ($date === false || $date->format('Y-m-d') !== $workDate) {
             throw new InvalidArgumentException('Das Arbeitsdatum ist ungültig.');
         }
+        if ($action === 'record_work_punch') {
+            return $this->recordPendingPunch($userId, $permissions, $clientRequestId, $workDate, $payload, $now);
+        }
+
         $payload['work_date'] = $workDate;
         $originalAction = $action;
         $startingWork = in_array($action, ['check_in', 'work_start'], true);
@@ -133,7 +137,7 @@ final class AppTimesheetSyncService
         $requestedStartTime = $startingWork ? $this->readStampTime($payload['start_time'] ?? null) ?? $now->format('H:i') : null;
         $requestedProjectId = $this->normalizeProjectId($payload['project_id'] ?? null);
         if ($startingWork) {
-            $this->assertNoOpenWorkSession($userId, $permissions, $requestedProjectId, LiveWorkSession::referenceDate($workDate, $now));
+            $this->assertNoOpenWorkSession($userId, $permissions, $requestedProjectId, $workDate, $requestedStartTime, $now);
         }
         $appliesToUser = $this->workTimePresenceService?->appliesToUser($userId, $workDate) ?? false;
         if ($appliesToUser) {
@@ -225,7 +229,7 @@ final class AppTimesheetSyncService
         $this->dayConflictService?->assertNoConflictForWork($userId, $workDate, $entry !== null ? (int) $entry['id'] : null);
         if ($startingWork) {
             $this->dayConflictService?->assertNoWorkOverlap(
-                $userId, $workDate, $requestedStartTime, null, isset($entry['id']) ? (int) $entry['id'] : null, $now
+                $userId, $workDate, $requestedStartTime, null, isset($entry['id']) ? (int) $entry['id'] : null, $now, liveStamp: true
             );
         }
         $presenceResponse = $this->workTimePresenceService?->handle($userId, $payload, $action, $entry);
@@ -382,7 +386,7 @@ final class AppTimesheetSyncService
             || $this->comparableStamp($startTime) !== $this->comparableStamp($entry['start_time'] ?? null)
             || $this->comparableStamp($endTime) !== $this->comparableStamp($entry['end_time'] ?? null)))) {
             $this->dayConflictService?->assertNoWorkOverlap(
-                $userId, $workDate, $startTime, $endTime, isset($entry['id']) ? (int) $entry['id'] : null, $now
+                $userId, $workDate, $startTime, $endTime, isset($entry['id']) ? (int) $entry['id'] : null, $now, liveStamp: $endingWork
             );
         }
         if ($action === 'pause' && array_key_exists('manual_break_minutes', $payload) && ($pausePolicy !== null || $existingBreaks !== [])) {
@@ -449,14 +453,53 @@ final class AppTimesheetSyncService
         return $response;
     }
 
-    private function assertNoOpenWorkSession(int $userId, array $permissions, ?int $requestedProjectId, string $referenceDate): void
+    private function recordPendingPunch(int $userId, array $permissions, string $requestId, string $workDate, array $payload, DateTimeImmutable $now): array
+    {
+        $direction = $payload['punch_action'] ?? null;
+        $time = $this->readStampTime($payload['punch_time'] ?? null);
+        if (!in_array($direction, ['check_in', 'check_out'], true) || $time === null) {
+            throw new InvalidArgumentException('Bitte die Stempelaktion und Uhrzeit angeben.');
+        }
+        $stampAt = $workDate . ' ' . $time . ':00';
+        if ($stampAt > $now->format('Y-m-d H:i:s')) {
+            throw new InvalidArgumentException('Die Stempelung darf nicht in der Zukunft liegen.');
+        }
+        $projectId = filter_var($payload['project_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($projectId === false || !(new ProjectAccessService($this->connection))->canAccess(['id' => $userId, 'permissions' => $permissions], $projectId)) {
+            $projectId = null;
+        }
+        $punch = (new PendingWorkPunchService($this->connection))->record(
+            $userId, $requestId, 'app', $direction, $stampAt, $projectId
+        );
+        $response = [
+            'ok' => true,
+            'status' => 'pending_review',
+            'action' => 'record_work_punch',
+            'punch' => $punch,
+            'message' => 'Stempelung gespeichert und zur Prüfung vorgemerkt.',
+            'server_time' => $now->format(DATE_ATOM),
+        ];
+        $this->updateSyncOperationResponse($requestId, $userId, 'record_work_punch', $response);
+
+        return $response;
+    }
+
+    private function assertNoOpenWorkSession(
+        int $userId,
+        array $permissions,
+        ?int $requestedProjectId,
+        string $workDate,
+        string $startTime,
+        DateTimeImmutable $now
+    ): void
     {
         $entry = $this->connection->fetchOne(
             'SELECT t.project_id
              FROM timesheets t
-             WHERE t.user_id = :user_id AND ' . LiveWorkSession::isOpenSql('t') . '
+             WHERE t.user_id = :user_id AND ' . LiveWorkSession::isOpenSql('t') . ' AND ' . LiveWorkSession::overlapsStampSql('t') . '
              ORDER BY t.work_date DESC, t.start_time DESC, t.id DESC LIMIT 1',
-            ['user_id' => $userId, 'live_reference_date' => $referenceDate]
+            ['user_id' => $userId, 'live_reference_date' => LiveWorkSession::referenceDate($workDate, $now)]
+                + LiveWorkSession::stampBindings($workDate, $startTime)
         );
         if ($entry === null) {
             return;

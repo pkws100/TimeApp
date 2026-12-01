@@ -65,6 +65,7 @@ async function mockWorkTimeApp(page, options = {}) {
         projects: [{ id: 1, project_number: 'TEST-1', name: 'Testbaustelle' }, { id: 2, project_number: 'TEST-2', name: 'Andere Baustelle' }], today_state: todayState(),
         booking_overlap: !!app.entry?.booking_overlap,
         active_work_entry_conflict: app.workTime.active_work_entry_conflict,
+        historical_open_work_entry_count: options.historicalOpenWorkEntryCount || 0,
         project_day_summaries: app.entry ? [{ project_id: app.entry.project_id, project_name: app.entry.project_name, status: app.entry.end_time ? 'completed' : 'working', work_entry: app.entry, start_time: app.entry.start_time, end_time: app.entry.end_time, total_break_minutes: 0, total_net_minutes: app.entry.booking_overlap ? 0 : app.entry.net_minutes || 0, breaks_today: [] }] : [], attachments: [], breaks_today: [], current_break: null,
         company: {}, geo_policy: { enabled: false }, personnel_events: [], personnel_labels: []
       } });
@@ -196,6 +197,7 @@ test('an assigned overnight session can be explicitly ended before any proposal 
     }
   });
   await expect(page.getByRole('heading', { name: 'Laufender Einsatz vom 15.11.2026', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Neuen Einsatz zur Prüfung stempeln', exact: true })).toBeEnabled();
   await expect(page.locator('[data-action="check_in"]')).toHaveCount(0);
   await expect(page.locator('#saveUpsert')).toBeDisabled();
   expect(app.mutations).toEqual([]);
@@ -243,13 +245,77 @@ test('an overlong session cannot be closed with an ambiguous legacy end date', a
   expect(app.mutations).toEqual([]);
 });
 
-test('multiple earlier work sessions require clarification instead of selecting one', async ({ page }) => {
-  const app = await mockWorkTimeApp(page, { noPolicy: true, activeWorkConflict: true });
+test('multiple live sessions keep both stamps for review without inventing a work interval', async ({ page, context }) => {
+  await page.clock.install({ time: new Date('2026-11-16T17:00:00+01:00') });
+  const app = await mockWorkTimeApp(page, {
+    noPolicy: true,
+    activeWorkConflict: true,
+    mutate: async ({ payload, json }) => json({ ok: true, data: {
+      status: 'pending_review', action: 'record_work_punch',
+      punch: { stamp_at: payload.work_date + ' ' + payload.punch_time + ':00' },
+      message: 'Stempelung gespeichert und zur Prüfung vorgemerkt.'
+    } })
+  });
   await expect(page.locator('.app-worktime [role="alert"]')).toContainText('Mehrere offene Einsätze');
   await expect(page.getByRole('button', { name: 'Jetzt beenden', exact: true })).toHaveCount(0);
   await expect(page.locator('[data-action="check_in"]')).toHaveCount(0);
   await expect(page.locator('#saveUpsert')).toBeDisabled();
-  expect(app.mutations).toEqual([]);
+  await page.getByRole('button', { name: 'Kommen zur Prüfung stempeln', exact: true }).click();
+  await expect.poll(() => app.mutations.length).toBe(1);
+  expect(app.mutations[0].payload).toMatchObject({
+    action: 'record_work_punch', punch_action: 'check_in', work_date: '2026-11-16', punch_time: '17:00', project_id: 1
+  });
+  expect(app.mutations[0].payload).not.toHaveProperty('expected_timesheet_id');
+  await expect(page.getByText('Stempelung gespeichert und zur Prüfung vorgemerkt.', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-live-start-time]')).toHaveText('--:--');
+
+  await context.setOffline(true);
+  await page.clock.setFixedTime(new Date('2026-11-17T00:05:00+01:00'));
+  await page.getByRole('button', { name: 'Gehen zur Prüfung stempeln', exact: true }).click();
+  await expect(page.getByText('Stempelung auf diesem Gerät gespeichert.', { exact: false })).toBeVisible();
+  await expect(page.locator('[data-live-end-time]')).toHaveText('--:--');
+  expect(app.mutations).toHaveLength(1);
+  await context.setOffline(false);
+  await expect.poll(() => app.mutations.length).toBe(2);
+  expect(app.mutations[1].payload).toMatchObject({
+    action: 'record_work_punch', punch_action: 'check_out', work_date: '2026-11-17', punch_time: '00:05'
+  });
+  expect(app.mutations[1].payload).not.toHaveProperty('expected_timesheet_id');
+  expect(app.mutations[1].payload).not.toHaveProperty('project_id');
+  expect(app.mutations[1].payload.client_request_id).not.toBe(app.mutations[0].payload.client_request_id);
+  await expect(page.locator('[data-live-end-time]')).toHaveText('--:--');
+});
+
+test('historical open work remains visible while current work can be stamped', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-11-16T17:00:00+01:00') });
+  const app = await mockWorkTimeApp(page, {
+    noPolicy: true,
+    historicalOpenWorkEntryCount: 2,
+    mutate: async ({ app, payload, json }) => {
+      if (payload.action === 'check_in') {
+        app.entry = { ...workingEntry(), start_time: payload.start_time + ':00' };
+      } else if (payload.action === 'check_out') {
+        app.entry = { ...app.entry, end_time: payload.end_time + ':00' };
+      }
+      return json({ ok: true, data: { timesheet: app.entry, message: 'Gespeichert' } });
+    }
+  });
+  const historyNotice = page.getByRole('status').filter({ hasText: 'Frühere Einsätze zur Klärung' });
+  await expect(historyNotice).toContainText('Bei 2 früheren Einsätzen fehlt die Endzeit.');
+  await expect(page.getByRole('button', { name: 'Jetzt beenden', exact: true })).toHaveCount(0);
+  await page.locator('[data-action="check_in"]').click();
+  await expect.poll(() => app.mutations.length).toBe(1);
+  expect(app.mutations[0].payload).toMatchObject({ action: 'check_in', work_date: '2026-11-16', start_time: '17:00' });
+  await expect(historyNotice).toBeVisible();
+  await expect(page.locator('[data-action="pause"]')).toBeEnabled();
+  await expect(page.locator('[data-action="check_out"]')).toBeEnabled();
+
+  await page.clock.setFixedTime(new Date('2026-11-16T17:10:00+01:00'));
+  await page.locator('[data-action="check_out"]').click();
+  await expect.poll(() => app.mutations.length).toBe(2);
+  expect(app.mutations[1].payload).toMatchObject({ action: 'check_out', work_date: '2026-11-16', expected_timesheet_id: 9, end_time: '17:10' });
+  await expect(page.locator('[data-action="check_in"]')).toBeEnabled();
+  await expect(historyNotice).toBeVisible();
 });
 
 test('competing live bookings do not inflate Today when work-time windows are disabled', async ({ page }) => {

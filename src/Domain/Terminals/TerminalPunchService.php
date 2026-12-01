@@ -8,8 +8,11 @@ use App\Domain\Calendar\CalendarPolicyService;
 use App\Domain\TimeAccounts\TimeAccountService;
 use App\Domain\Timesheets\AppTimesheetSyncService;
 use App\Domain\Timesheets\LiveWorkSession;
+use App\Domain\Timesheets\PendingWorkPunchService;
 use App\Domain\Timesheets\TimesheetWriteGuard;
 use App\Domain\Timesheets\TimesheetWriteLockUnavailable;
+use App\Domain\Timesheets\WorkSessionConflict;
+use App\Domain\WorkTime\WorkTimeLocalTime;
 use App\Infrastructure\Database\DatabaseConnection;
 use DateTimeImmutable;
 use DateTimeZone;
@@ -130,6 +133,11 @@ final class TerminalPunchService
         $now = new DateTimeImmutable('now', new DateTimeZone('Europe/Berlin'));
         $today = LiveWorkSession::referenceDate(now: $now);
         $syncRequestId = $this->syncRequestId($terminal, $requestId);
+        $pendingPunches = new PendingWorkPunchService($this->connection);
+        $pending = $pendingPunches->find($userId, $syncRequestId, 'terminal');
+        if ($pending !== null) {
+            return $this->pendingPunchResponse($terminal, $tag, $user, $requestId, $payload, $pending);
+        }
         $committed = $this->committedSync($userId, $syncRequestId);
         if ($committed !== null) {
             // The stamp may have committed before the terminal response was recorded.
@@ -144,10 +152,17 @@ final class TerminalPunchService
             $action = 'presence_end';
             $workDate = (string) $presence['work_date'];
         } else {
-            $activeEntries = $this->connection->fetchAll('SELECT t.id, t.work_date FROM timesheets t WHERE t.user_id = :user_id
-                AND ' . LiveWorkSession::isOpenSql('t') . ' ORDER BY t.work_date, t.id LIMIT 2', ['user_id' => $userId, 'live_reference_date' => $today]);
+            $activeEntries = $this->connection->fetchAll(
+                'SELECT t.id, t.work_date FROM timesheets t WHERE t.user_id = :user_id
+                 AND ' . LiveWorkSession::isOpenSql('t') . ' AND ' . LiveWorkSession::overlapsStampSql('t') . '
+                 ORDER BY t.work_date, t.id LIMIT 2',
+                ['user_id' => $userId, 'live_reference_date' => $today] + LiveWorkSession::stampBindings($today, $now->format('H:i:s'))
+            );
             if (count($activeEntries) > 1) {
-                return $this->failure('ambiguous_work_session', 'Mehrere Arbeitseinsaetze sind offen. Bitte im Admin pruefen.', 409, $terminal, $tag, $user, $projectId, null, $payload);
+                $stampAt = $this->pendingStampTime($payload['device_time'] ?? null, $now);
+                $pending = $pendingPunches->record($userId, $syncRequestId, 'terminal', 'undetermined', $stampAt, $projectId, (int) $terminal['id']);
+
+                return $this->pendingPunchResponse($terminal, $tag, $user, $requestId, $payload, $pending);
             }
             if ($activeEntries !== []) {
                 $action = 'check_out';
@@ -176,11 +191,49 @@ final class TerminalPunchService
                     ...($expectedTimesheetId !== null && $workDate < $today ? ['actual_end_at' => $now->format('Y-m-d H:i:00')] : []),
                 ]
             );
+        } catch (WorkSessionConflict $exception) {
+            return $this->failure($exception->reason, $exception->getMessage(), 409, $terminal, $tag, $user, $projectId, $action, $payload);
         } catch (RuntimeException|InvalidArgumentException $exception) {
             return $this->failure('booking_failed', $exception->getMessage(), 422, $terminal, $tag, $user, $projectId, $action, $payload);
         }
 
         return $this->completeScan($terminal, $tag, $user, $projectId, $action, $sync, $workDate, $requestId, $payload);
+    }
+
+    private function pendingStampTime(mixed $deviceTime, DateTimeImmutable $now): string
+    {
+        if (is_string($deviceTime)) {
+            try {
+                $reported = WorkTimeLocalTime::fromInput($deviceTime);
+                if ($reported <= $now) {
+                    return $reported->format(DATE_ATOM);
+                }
+            } catch (InvalidArgumentException) {
+                // Terminals without a reliable clock can still submit a receipt.
+            }
+        }
+
+        return $now->format(DATE_ATOM);
+    }
+
+    private function pendingPunchResponse(array $terminal, array $tag, array $user, string $requestId, array $payload, array $punch): array
+    {
+        $response = [
+            'ok' => true,
+            'status' => 'pending_review',
+            'action' => 'undetermined',
+            'message' => 'Stempelung gespeichert und zur Prüfung vorgemerkt.',
+            'display' => [
+                'lines' => ['Stempelung gesichert', 'Zur Pruefung', '', ''],
+                'hold_ms' => $this->displaySettings($terminal)['hold_ms']['learning'],
+            ],
+            'signal' => ['led' => 'yellow', 'beep' => 'ready'],
+            'data' => ['punch' => $punch],
+            'server_time' => $this->serverTime(),
+        ];
+        $this->recordEvent($terminal, $tag, $user, $punch['project_id'], 'undetermined', 'pending_review', $response['message'], $requestId, $payload, $response);
+
+        return $response;
     }
 
     /** @return array{action:string,response:array}|null */

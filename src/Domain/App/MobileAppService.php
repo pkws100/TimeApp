@@ -102,6 +102,7 @@ final class MobileAppService
         }
         $projectDaySummaries = $this->buildProjectDaySummaries($today, $todayWorkEntries);
         $openEntries = $this->findOpenWorkEntries((int) $user['id'], $today, $asOf);
+        $historicalOpenWorkEntryCount = $this->countHistoricalOpenWorkEntries((int) $user['id'], $today, $asOf);
         $activeEntry = null;
         if (count($openEntries) === 1 && $openEntries[0]['work_date'] < $today) {
             $activeEntry = $this->withVisibleProjectLabel($openEntries[0], $projectsById);
@@ -112,7 +113,7 @@ final class MobileAppService
             $activeEntry['current_break'] = $this->workdayStateCalculator->currentBreak($activeEntry['breaks']);
             $activeEntry['attachments'] = $this->fileAttachmentService->listForTimesheet($activeEntry['id']);
         }
-        $pauseActiveEntry = $this->pauses?->openCarryover((int) $user['id'], $today);
+        $pauseActiveEntry = $this->pauses?->openCarryover((int) $user['id'], $today, $now);
         $profile = $this->companySettingsService->publicProfile();
         $showPersonnelOverview = ($appUiSettings['show_personnel_overview'] ?? true) !== false;
 
@@ -146,6 +147,7 @@ final class MobileAppService
             'booking_overlap' => $overlappingEntries !== [] || !empty($activeEntry['booking_overlap']),
             'active_work_entry' => $activeEntry,
             'active_work_entry_conflict' => count($openEntries) > 1,
+            'historical_open_work_entry_count' => $historicalOpenWorkEntryCount,
             ...(!$this->pauses?->available() ? [] : [
                 'break_assessment' => $this->pauses->assessmentForDay((int) $user['id'], $today),
                 'pause_active_entry' => $pauseActiveEntry !== null ? $this->withVisibleProjectLabel($pauseActiveEntry, $projectsById) : null,
@@ -569,8 +571,24 @@ final class MobileAppService
 
         return $this->connection->fetchAll('SELECT t.id, t.project_id, t.work_date, t.start_time, t.end_time, t.break_minutes, t.net_minutes,
                 ' . TimesheetOverlap::disputedSql('t', includeLive: true) . ' AS booking_overlap
-             FROM timesheets t WHERE t.user_id = :user_id AND ' . LiveWorkSession::isOpenSql('t') . ' ORDER BY t.work_date, t.id LIMIT 2',
-            ['user_id' => $userId, 'live_reference_date' => $today, 'overlap_live_start' => $asOf, 'overlap_live_end' => $asOf]);
+             FROM timesheets t WHERE t.user_id = :user_id AND ' . LiveWorkSession::isOpenSql('t') . '
+                AND ' . LiveWorkSession::overlapsStampSql('t') . ' ORDER BY t.work_date, t.id LIMIT 2',
+            ['user_id' => $userId, 'live_reference_date' => $today, 'overlap_live_start' => $asOf, 'overlap_live_end' => $asOf]
+                + LiveWorkSession::stampBindings($today, substr($asOf, 11)));
+    }
+
+    private function countHistoricalOpenWorkEntries(int $userId, string $today, string $asOf): int
+    {
+        if (!$this->connection->tableExists('timesheets')) {
+            return 0;
+        }
+
+        return (int) $this->connection->fetchColumn(
+            'SELECT COUNT(*) FROM timesheets t WHERE t.user_id = :user_id AND ' . LiveWorkSession::isOpenSql('t') . '
+                AND t.work_date < :today AND NOT ' . LiveWorkSession::overlapsStampSql('t'),
+            ['user_id' => $userId, 'live_reference_date' => $today, 'today' => $today]
+                + LiveWorkSession::stampBindings($today, substr($asOf, 11))
+        );
     }
 
     private function withVisibleProjectLabel(array $entry, array $projectsById): array

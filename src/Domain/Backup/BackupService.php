@@ -29,6 +29,11 @@ final class BackupService
     private const AUTOMATIC_CHECKOUT_SCHEMA = '20261126120000_work_time_automatic_checkouts';
     private const AUTOMATIC_CHECKOUT_TABLE = 'work_time_automatic_checkouts';
     private const ACCOUNTING_SUMMARIES_SCHEMA = '20261127120000_accounting_document_summaries';
+    private const WAWI_TIME_EVENTS_SCHEMA = '20261129190000_wawi_approved_time_events';
+    private const WAWI_TIME_EVENTS_TABLE = 'wawi_approved_time_events';
+    private const WAWI_WORK_EVIDENCE_SCHEMA = '20261130120000_wawi_approved_work_evidence';
+    private const PENDING_PUNCHES_SCHEMA = '20261201120000_pending_work_punches';
+    private const PENDING_PUNCHES_TABLE = 'pending_work_punches';
     private const PHASE_TWO_PRIVATE_TABLES = ['employee_personnel_scope_events', 'personnel_command_receipts'];
     private const PERSONNEL_EVIDENCE_REVIEWS_TABLE = 'employee_document_evidence_reviews';
     private const REDACTED_SECRET = '[redacted:backup-secret]';
@@ -196,6 +201,9 @@ final class BackupService
         }
         if (self::schemaAtLeast($schema, self::APPOINTMENT_DISPATCH_SCHEMA)) {
             $required = [...$required, ...self::APPOINTMENT_DISPATCH_TABLES];
+        }
+        if (self::schemaAtLeast($schema, self::PENDING_PUNCHES_SCHEMA)) {
+            $required[] = self::PENDING_PUNCHES_TABLE;
         }
         if (array_diff($required, $tables) !== [] || !in_array('timesheets', $versionedTables, true)) {
             throw new RuntimeException('Das installierte Datenbankschema ist fuer das Systembackup nicht vollstaendig sichtbar.');
@@ -503,6 +511,7 @@ final class BackupService
         $hasAppointmentSchema = self::schemaAtLeast($currentSchema, self::APPOINTMENTS_SCHEMA);
         $hasDispatchSchema = self::schemaAtLeast($currentSchema, self::APPOINTMENT_DISPATCH_SCHEMA);
         $hasAutomaticCheckoutSchema = self::schemaAtLeast($currentSchema, self::AUTOMATIC_CHECKOUT_SCHEMA);
+        $hasPendingPunchesSchema = self::schemaAtLeast($currentSchema, self::PENDING_PUNCHES_SCHEMA);
         // The presence view grants access to coverage only and adds no files to the archive.
         $previousArchiveLayout = $hasAppointmentSchema || $currentSchema === self::PERSONNEL_BACKUP_PRESENCE_SCHEMA
             ? self::PERSONNEL_EVIDENCE_REVIEWS_SCHEMA : $currentSchema;
@@ -512,6 +521,11 @@ final class BackupService
         $previousProjectScopeSchema = $hasAutomaticCheckoutSchema && $schemaVersion === self::APPOINTMENT_PROJECT_SCOPE_SCHEMA;
         $previousAutomaticCheckoutSchema = self::schemaAtLeast($currentSchema, self::ACCOUNTING_SUMMARIES_SCHEMA)
             && $schemaVersion === self::AUTOMATIC_CHECKOUT_SCHEMA;
+        $previousPunchesSchema = $hasPendingPunchesSchema && in_array($schemaVersion, [
+            self::ACCOUNTING_SUMMARIES_SCHEMA,
+            self::WAWI_TIME_EVENTS_SCHEMA,
+            self::WAWI_WORK_EVIDENCE_SCHEMA,
+        ], true);
         // These releases only changed the excluded personnel rows after their original table layouts were published.
         $personnelSchemaOrder = [self::PREVIOUS_PERSONNEL_SCHEMA, self::PERSONNEL_TRIGGER_MIGRATION,
             self::PERSONNEL_PHASE_TWO_SCHEMA, self::PERSONNEL_EMPLOYEE_ACCESS_SCHEMA, self::PERSONNEL_PRIVATE_STORAGE_SCHEMA,
@@ -522,7 +536,7 @@ final class BackupService
             && ($legacy ? $archivePosition === 0 : $archivePosition > 0);
         if ($schemaVersion !== $currentSchema && $schemaVersion !== $previousArchiveLayout
             && !$previousPresenceSchema && !$previousPersonnelSchema && !$previousAppointmentSchema && !$previousDispatchSchema
-            && !$previousProjectScopeSchema && !$previousAutomaticCheckoutSchema) {
+            && !$previousProjectScopeSchema && !$previousAutomaticCheckoutSchema && !$previousPunchesSchema) {
             throw new RuntimeException('Die Backup-Schema-Version passt nicht zum aktuellen System.');
         }
         $this->assertCurrentSchemaApplied($currentSchema);
@@ -548,6 +562,12 @@ final class BackupService
         if ($hasAutomaticCheckoutSchema && !self::schemaAtLeast($schemaVersion, self::AUTOMATIC_CHECKOUT_SCHEMA)) {
             $tablesAddedSinceArchive[] = self::AUTOMATIC_CHECKOUT_TABLE;
         }
+        if (self::schemaAtLeast($currentSchema, self::WAWI_TIME_EVENTS_SCHEMA) && !self::schemaAtLeast($schemaVersion, self::WAWI_TIME_EVENTS_SCHEMA)) {
+            $tablesAddedSinceArchive[] = self::WAWI_TIME_EVENTS_TABLE;
+        }
+        if ($hasPendingPunchesSchema && !self::schemaAtLeast($schemaVersion, self::PENDING_PUNCHES_SCHEMA)) {
+            $tablesAddedSinceArchive[] = self::PENDING_PUNCHES_TABLE;
+        }
         if ($previousPersonnelSchema) {
             if ($archivePosition < 2 && $currentPosition >= 2) {
                 $tablesAddedSinceArchive = [...$tablesAddedSinceArchive, ...self::PHASE_TWO_PRIVATE_TABLES];
@@ -558,7 +578,8 @@ final class BackupService
         }
         $this->assertExpectedTables(
             $databaseTables,
-            !$legacy || $previousPersonnelSchema || $previousPresenceSchema || $previousAppointmentSchema || $previousDispatchSchema || $previousProjectScopeSchema || $previousAutomaticCheckoutSchema,
+            !$legacy || $previousPersonnelSchema || $previousPresenceSchema || $previousAppointmentSchema || $previousDispatchSchema
+                || $previousProjectScopeSchema || $previousAutomaticCheckoutSchema || $previousPunchesSchema,
             $tablesAddedSinceArchive
         );
         $this->assertPersonnelArchiveEntries($archiveEntries, $databaseFiles);

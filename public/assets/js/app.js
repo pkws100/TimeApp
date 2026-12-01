@@ -2285,7 +2285,8 @@
                 html += '<p role="status">Die Pause dieses Einsatzes läuft noch. Bestätigen Sie zuerst das tatsächliche Pausenende.</p>'
                     + '<button type="button" data-worktime-previous="pause_end"' + disabled + '>Pause des laufenden Einsatzes beenden</button>';
             }
-            html += '<button type="button" data-worktime-previous="check_out"' + (previousEntry.current_break || !canEnd ? ' disabled' : disabled) + '>Jetzt beenden</button></section>';
+            html += '<button type="button" data-worktime-previous="check_out"' + (previousEntry.current_break || !canEnd ? ' disabled' : disabled) + '>Jetzt beenden</button>'
+                + recordWorkPunchButton('check_in', 'Neuen Einsatz zur Prüfung stempeln') + '</section>';
         }
         if (data.active_work_entry_conflict) {
             html += openWorkConflictNotice();
@@ -2757,7 +2758,28 @@
     }
 
     function openWorkConflictNotice() {
-        return '<p class="app-empty" role="alert">Mehrere offene Einsätze wurden gefunden. Bitte im Büro klären, welcher Einsatz tatsächlich läuft. Neue Buchungen sind bis zur Klärung gesperrt.</p>';
+        return '<section class="app-empty app-grid" aria-label="Stempelungen zur Prüfung">'
+            + '<p role="alert">Mehrere offene Einsätze wurden gefunden. Sie können Kommen und Gehen mit der aktuellen Uhrzeit stempeln. Das Büro klärt die Zuordnung.</p>'
+            + '<div class="app-inline-actions">' + recordWorkPunchButton('check_in', 'Kommen zur Prüfung stempeln')
+            + recordWorkPunchButton('check_out', 'Gehen zur Prüfung stempeln') + '</div></section>';
+    }
+
+    function recordWorkPunchButton(punchAction, label) {
+        if (!hasPermission('timesheets.create')) return '';
+
+        return '<button type="button" data-record-work-punch="' + punchAction + '"' + (state.pendingAction || state.workTimeBusy ? ' disabled' : '')
+            + '>' + escapeHtml(label) + '</button>';
+    }
+
+    function historicalOpenWorkNotice() {
+        const count = state.today?.historical_open_work_entry_count || 0;
+        if (count === 0) return '';
+
+        const missingEnd = count === 1 ? 'Bei einem früheren Einsatz fehlt die Endzeit.'
+            : 'Bei ' + count + ' früheren Einsätzen fehlt die Endzeit.';
+
+        return '<p class="app-empty" role="status"><strong>Frühere Einsätze zur Klärung.</strong> ' + escapeHtml(missingEnd)
+            + ' Bitte im Büro klären. Neue Stempelungen können Sie direkt erfassen.</p>';
     }
 
     function timesheetEntryTypeOptions() {
@@ -3298,7 +3320,7 @@
             ? '<p class="app-empty" role="status">Der aktuelle Buchungsstand muss online geprüft werden.</p>' : '';
         if (!state.workConflicts.length) return unassigned + refresh;
 
-        const labels = { check_in: 'Check-in', check_out: 'Check-out', day_close: 'Tagesabschluss', upsert: 'Zeitbuchung',
+        const labels = { check_in: 'Check-in', check_out: 'Check-out', day_close: 'Tagesabschluss', upsert: 'Zeitbuchung', record_work_punch: 'Stempelung',
             select_project: 'Projektzuordnung', pause: 'Pause', pause_start: 'Pausenbeginn', pause_end: 'Pausenende', pause_record: 'Pausennachtrag' };
         const conflicts = state.workConflicts.map((item) => '<article class="app-empty app-grid">'
             + '<h4>' + escapeHtml((labels[item.payload.action] || 'Zeitbuchung') + ' vom ' + formatDate(item.payload.work_date)) + '</h4>'
@@ -3385,7 +3407,8 @@
             + (entry.breaks?.length ? '<details class="app-history-detail" id="pausePriorDetails"><summary>Pausen dieses Einsatzes anzeigen</summary>' + timesheetBreaksMarkup(entry) + '</details>' : '')
             + '<button type="button" data-prior-pause-action="check_out"'
             + (entry.current_break || !canEnd || !state.online ? ' disabled' : disabled) + '>Jetzt beenden</button>'
-            + (!canEnd ? '<p role="alert">Bitte das tatsächliche Arbeitsende dieses Einsatzes im Büro klären.</p>' : '') + '</section>';
+            + (!canEnd ? '<p role="alert">Bitte das tatsächliche Arbeitsende dieses Einsatzes im Büro klären.</p>' : '')
+            + recordWorkPunchButton('check_in', 'Neuen Einsatz zur Prüfung stempeln') + '</section>';
     }
 
     function todayView() {
@@ -3411,7 +3434,7 @@
             : '';
 
         return shell(
-            previousPauseEntryMarkup() + '<section class="app-grid app-metrics">'
+            previousPauseEntryMarkup() + historicalOpenWorkNotice() + '<section class="app-grid app-metrics">'
             + statusMetric(today, status)
             + metric('Aktuelle Aufgabe', projectStatusValueMarkup(), entry && entry.start_time ? 'Aktueller Arbeitseinsatz' : 'Noch kein Arbeitseinsatz gestartet')
             + metric('Offline Queue', pendingCountValueMarkup(), state.online ? 'Wird automatisch synchronisiert' : 'Wird spaeter gesendet')
@@ -3463,7 +3486,7 @@
         ].join('');
 
         return shell(
-            previousPauseEntryMarkup() + '<section class="app-card app-grid">'
+            previousPauseEntryMarkup() + historicalOpenWorkNotice() + '<section class="app-card app-grid">'
             + '<div><p class="muted">Zeiterfassung</p><h1>Arbeitszeiten</h1></div>'
             + (state.today?.booking_overlap ? bookingOverlapNotice() : '')
             + '<div class="app-grid app-metrics">'
@@ -3871,7 +3894,7 @@
             : (latestEntry.project_id === null ? 'Laufenden Einsatz zuordnen' : 'Laufende Zeitbuchung diesem Projekt zuordnen');
 
         return shell(
-            '<section class="app-card app-grid">'
+            previousPauseEntryMarkup() + historicalOpenWorkNotice() + '<section class="app-card app-grid">'
             + '<h1>Baustelle waehlen</h1>'
             + (state.projectAccessNotice ? '<p class="app-empty" role="alert">' + escapeHtml(state.projectAccessNotice) + '</p>' : '')
             + (hasProjects ? projectSelectMarkup('Projektansicht öffnen') : '')
@@ -4881,6 +4904,9 @@
 
     function bindInteractions() {
         bindPauseInteractions();
+        document.querySelectorAll('[data-record-work-punch]').forEach((button) => {
+            bindInteraction(button, 'click', () => submitAction('record_work_punch', { punch_action: button.dataset.recordWorkPunch }));
+        });
         document.querySelectorAll('[data-worktime-end]').forEach(function (input) {
             bindInteraction(input, 'input', function () { state.workTimeDrafts[input.dataset.worktimeEnd] = input.value; });
         });
@@ -7534,7 +7560,8 @@
             showFeedback('error', 'Bitte zuerst anmelden.');
             return false;
         }
-        if (state.timeSyncRequiresRefresh) {
+        const isRecordedPunch = action === 'record_work_punch';
+        if (state.timeSyncRequiresRefresh && !isRecordedPunch) {
             showFeedback('error', 'Der aktuelle Buchungsstand muss online geprüft werden.');
             return false;
         }
@@ -7542,6 +7569,7 @@
         const context = sessionContext();
         const pauseAction = PAUSE_ACTIONS.includes(action);
         if ((pauseAction || target) && (state.pendingAction || state.pauseSyncUncertain)) return false;
+        if (isRecordedPunch && (state.pendingAction || state.workTimeBusy)) return false;
 
         if (hasOpenWorkTimePresence() && ['check_in', 'upsert', 'pause', 'check_out', 'day_close'].includes(action)) {
             showFeedback('error', 'Ihre Anwesenheit ist erfasst. Bitte bestätigen Sie zuerst den tatsächlichen Arbeitsbeginn oben.');
@@ -7585,7 +7613,11 @@
             work_date: target?.work_date || (isCheckOut && entry?.work_date)
                 || ((action === 'check_in' && !navigator.onLine) ? capturedDate : state.today?.today) || capturedDate,
         };
-        if (action !== 'select_project' && !pauseAction && !target) {
+        if (isRecordedPunch) {
+            payload.work_date = capturedDate;
+            payload.punch_time = capturedTime;
+            if (overrides?.punch_action === 'check_in') payload.project_id = checkInProjectId();
+        } else if (action !== 'select_project' && !pauseAction && !target) {
             payload.project_id = action === 'check_in' ? checkInProjectId() : timeContextProjectId();
             payload.note = noteField ? noteField.value : (entry ? entry.note : '');
             payload.manual_break_minutes = entry ? entry.break_minutes : 0;
@@ -7614,7 +7646,7 @@
             payload.expected_start_time = entry.start_time;
         }
 
-        const geo = action === 'select_project' || pauseAction || target ? null : await currentGeoPayload();
+        const geo = action === 'select_project' || isRecordedPunch || pauseAction || target ? null : await currentGeoPayload();
 
         if (geo) {
             payload.geo = geo;
@@ -7635,7 +7667,7 @@
             if (action === 'pause_record' && state.dialog?.type === 'pause-record') state.dialog.requestId = clientRequestId;
 
             const queuedPayload = { ...payload };
-            const usesSelectedProject = action === 'check_in' || action === 'select_project'
+            const usesSelectedProject = action === 'check_in' || action === 'select_project' || isRecordedPunch
                 || (action === 'upsert' && !globalWorkEntry()?.start_time);
             if (!usesSelectedProject) delete queuedPayload.project_id;
 
@@ -7643,14 +7675,14 @@
                 client_request_id: clientRequestId,
                 endpoint: '/api/v1/app/timesheets/sync',
                 userPart: context.userPart,
-                dependsOnCheckIn: entry?.local_check_in_id,
+                dependsOnCheckIn: isRecordedPunch ? undefined : entry?.local_check_in_id,
                 payload: queuedPayload
             });
 
             const pending = await queueAll();
             if (!isCurrentSessionContext(context)) return false;
             updatePendingQueue(pending);
-            if (action !== 'select_project') {
+            if (action !== 'select_project' && !isRecordedPunch) {
                 if (action === 'check_in' && state.today && payload.work_date !== state.today.today) {
                     state.today = {
                         ...state.today, today: payload.work_date, today_state: {}, project_day_summaries: [],
@@ -7675,8 +7707,11 @@
             if (action === 'select_project' && syncResult.deferred) {
                 showFeedback('info', 'Die Projektzuordnung wartet auf eine Verbindung. Bis zur Bestätigung bleibt die bisherige Zeitbuchung sichtbar.', true);
             }
-            const requiresResult = action === 'select_project' || action === 'check_in' || pauseAction || target;
-            const pendingRetry = pauseAction && syncResult.pendingRequestIds?.has(clientRequestId);
+            const requiresResult = action === 'select_project' || action === 'check_in' || isRecordedPunch || pauseAction || target;
+            const pendingRetry = (pauseAction || isRecordedPunch) && syncResult.pendingRequestIds?.has(clientRequestId);
+            if (isRecordedPunch && (syncResult.deferred || pendingRetry)) {
+                showFeedback('info', 'Stempelung auf diesem Gerät gespeichert. Sie wird beim nächsten Online-Abgleich zur Prüfung gesendet.', true);
+            }
             succeeded = !requiresResult || syncResult.deferred || syncResult.requestedCompleted || pendingRetry;
         } catch (error) {
             if (isCurrentSessionContext(context)) showFeedback('error', friendlyMessage(error.message, 'Die Aktion konnte nicht vorbereitet werden. Bitte erneut versuchen.'), true);
@@ -7947,9 +7982,10 @@
                     activeOnlineDataLoad = null;
                 }
 
-                applySyncResponse(payload.data, item.payload, pauseMutation);
-
-                maybePromptForSignatureAfterSync(item, payload);
+                if (action !== 'record_work_punch') {
+                    applySyncResponse(payload.data, item.payload, pauseMutation);
+                    maybePromptForSignatureAfterSync(item, payload);
+                }
                 showFeedback('success', friendlyMessage(payload.message || (payload.data ? payload.data.message : ''), 'Aenderung erfolgreich gespeichert.'));
             } catch (error) {
                 if (!current() || isSessionExpiredError(error)) {

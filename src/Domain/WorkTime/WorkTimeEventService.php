@@ -43,12 +43,14 @@ final class WorkTimeEventService
 
     public function setReconciliationQueue(WorkTimeReconciliationQueue $queue): void { $this->reconciliationQueue = $queue; }
 
-    public function statusForUser(int $userId, ?string $today = null, ?array $viewer = null): array
+    public function statusForUser(int $userId, ?string $today = null, ?array $viewer = null, ?DateTimeImmutable $now = null): array
     {
         if (!$this->policies->enabled()) {
             return ['enabled' => false, 'checkout_proposals' => [], 'presence_session' => null];
         }
-        $today ??= LiveWorkSession::referenceDate();
+        $zone = new DateTimeZone('Europe/Berlin');
+        $now = ($now ?? new DateTimeImmutable('now', $zone))->setTimezone($zone);
+        $today ??= LiveWorkSession::referenceDate(now: $now);
         $liveParams = ['user_id' => $userId, 'live_reference_date' => $today];
         // GET is read-only. Obsolete proposals are filtered and later audited by the worker.
         $proposals = $this->connection->fetchAll('SELECT p.*, t.work_date, t.start_time FROM work_time_checkout_proposals p
@@ -57,7 +59,8 @@ final class WorkTimeEventService
             AND ' . LiveWorkSession::isOpenSql('t') . ' ORDER BY p.proposed_end_at, p.id', $liveParams);
         $activeEntries = $this->connection->fetchAll('SELECT t.id, t.user_id, t.work_date, t.start_time, t.project_id FROM timesheets t
             JOIN users u ON u.id = t.user_id WHERE t.user_id = :user_id AND u.employment_status = "active" AND COALESCE(u.is_deleted, 0) = 0
-            AND ' . LiveWorkSession::isOpenSql('t') . ' ORDER BY t.work_date, t.id', $liveParams);
+            AND ' . LiveWorkSession::isOpenSql('t') . ' AND ' . LiveWorkSession::overlapsStampSql('t') . '
+            ORDER BY t.work_date, t.id LIMIT 2', $liveParams + LiveWorkSession::stampBindings($today, $now->format('H:i:s')));
         $assignedEntries = array_filter($activeEntries, fn (array $row): bool => $this->policies->policyFor($userId, $row['work_date']) !== null);
         $conflict = $assignedEntries !== [] && count($activeEntries) > 1;
         $activeEntry = null;
@@ -351,7 +354,7 @@ final class WorkTimeEventService
         if ($dryRun) {
             $conflicts = new TimesheetDayConflictService($this->connection);
             $conflicts->assertNoConflictForWork($userId, $entry['work_date'], $timesheetId);
-            $conflicts->assertNoWorkOverlap($userId, $entry['work_date'], $entry['start_time'], $end->format('H:i:s'), $timesheetId, $now);
+            $conflicts->assertNoWorkOverlap($userId, $entry['work_date'], $entry['start_time'], $end->format('H:i:s'), $timesheetId, $now, liveStamp: true);
             return true;
         }
 

@@ -50,6 +50,9 @@ final class AppTimesheetController
             if (is_array($result['presence_session'] ?? null)) {
                 $result['presence_session'] = $this->visibleEntry($result['presence_session'], $currentUser);
             }
+            if (is_array($result['punch'] ?? null)) {
+                $result['punch'] = $this->visibleEntry($result['punch'], $currentUser);
+            }
 
             return Response::json([
                 'ok' => true,

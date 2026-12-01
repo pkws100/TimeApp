@@ -685,13 +685,14 @@ final class WorkTimeEventsDatabaseTest extends MariaDbTestCase
     {
         [$user, , $sync, $events, $date] = $this->services();
         $in = $this->checkIn($sync, $user, $date, '23:00');
-        $status = $events->statusForUser($user);
+        $today = (new DateTimeImmutable('today', new DateTimeZone('Europe/Berlin')))->format('Y-m-d');
+        $early = new DateTimeImmutable($today . ' 01:00:00', new DateTimeZone('Europe/Berlin'));
+        $status = $events->statusForUser($user, now: $early);
         self::assertSame($in['timesheet']['id'], $status['active_work_entry']['id']);
         self::assertSame($date, $status['active_work_entry']['work_date']);
         self::assertFalse($status['active_work_entry_conflict']);
         self::assertSame([], $status['checkout_proposals']);
         self::assertNull($events->statusForUser($this->createUser())['active_work_entry']);
-        $today = (new DateTimeImmutable('today', new DateTimeZone('Europe/Berlin')))->format('Y-m-d');
         $out = $sync->sync($user, ['client_request_id' => 'night-explicit-end', 'action' => 'check_out', 'work_date' => $date, 'end_time' => '00:00', 'actual_end_at' => $today . 'T00:00', 'expected_timesheet_id' => $in['timesheet']['id']]);
         self::assertSame('00:00:00', $out['timesheet']['end_time']);
         self::assertSame(60, $out['timesheet']['net_minutes']);
@@ -710,9 +711,12 @@ final class WorkTimeEventsDatabaseTest extends MariaDbTestCase
             self::assertNull($this->connection()->fetchColumn('SELECT end_time FROM timesheets WHERE id = :id', ['id' => $in['timesheet']['id']]));
         }
         $this->connection()->execute('INSERT INTO timesheets (user_id, work_date, start_time, entry_type, source) VALUES (:user_id, :work_date, "01:00:00", "work", "admin")', ['user_id' => $user, 'work_date' => $today]);
-        $status = $events->statusForUser($user);
-        self::assertNull($status['active_work_entry']);
-        self::assertTrue($status['active_work_entry_conflict']);
+        $early = $events->statusForUser($user, now: new DateTimeImmutable($today . ' 07:00:00', new DateTimeZone('Europe/Berlin')));
+        self::assertNull($early['active_work_entry']);
+        self::assertTrue($early['active_work_entry_conflict']);
+        $late = $events->statusForUser($user, now: new DateTimeImmutable($today . ' 09:00:00', new DateTimeZone('Europe/Berlin')));
+        self::assertNull($late['active_work_entry']);
+        self::assertFalse($late['active_work_entry_conflict']);
     }
 
     public function testAssignedPauseTimestampsRejectDstAndInvalidDatesWithoutChangingExistingRows(): void

@@ -68,6 +68,7 @@ use App\Domain\Timesheets\AdminBookingService;
 use App\Domain\Timesheets\AdminCalendarService;
 use App\Domain\Timesheets\AbsencePeriodService;
 use App\Domain\Timesheets\AppTimesheetSyncService;
+use App\Domain\Timesheets\PendingWorkPunchService;
 use App\Domain\Timesheets\TimesheetDayConflictService;
 use App\Domain\Timesheets\TimesheetAuditService;
 use App\Domain\Timesheets\PausePolicyService;
@@ -477,7 +478,8 @@ $adminBookingController = new AdminBookingController(
     $timesheetGeoLocationService,
     $authService,
     $csrfService,
-    $timesheetSignatureService
+    $timesheetSignatureService,
+    new PendingWorkPunchService($connection)
 );
 $adminTimeAccountController = new AdminTimeAccountController($adminView, $timeAccountService, $timeAccountExportService, $userService, $employeeAccountCutoverService, $authService, $csrfService, $companySettingsService);
 $adminVacationRequestController = new AdminVacationRequestController($adminView, $vacationRequestService, $timeAccountService, $userService, $authService, $csrfService, $absencePeriodService);
