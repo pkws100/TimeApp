@@ -27,22 +27,17 @@ final class WorkTimePresenceService
         return $this->enabled() && ($this->policies->policyFor($userId, $date) !== null || $this->openForUser($userId, LiveWorkSession::referenceDate($date)) !== null);
     }
 
-    public function openForUser(int $userId, ?string $referenceDate = null, ?string $stampTime = null): ?array
+    public function openForUser(int $userId, ?string $referenceDate = null): ?array
     {
         if (!$this->enabled()) {
             return null;
         }
 
-        $now = new DateTimeImmutable('now', new DateTimeZone('Europe/Berlin'));
-        $referenceDate ??= LiveWorkSession::referenceDate(now: $now);
-        $stamp = LiveWorkSession::stampBindings($referenceDate, $stampTime ?? $now->format('H:i:s'));
         return $this->connection->fetchOne(
             'SELECT s.* FROM work_time_presence_sessions s
              WHERE s.user_id = :user_id AND s.ended_at IS NULL AND s.work_started_at IS NULL
-             AND ' . LiveWorkSession::isCurrentSql('s.user_id', 's.work_date') . '
-             AND s.work_date BETWEEN :stamp_previous_day AND :stamp_day
-             AND DATE_ADD(s.started_at, INTERVAL 1 DAY) > :stamp_at ORDER BY s.id DESC LIMIT 1',
-            ['user_id' => $userId, 'live_reference_date' => $referenceDate] + $stamp
+             AND ' . LiveWorkSession::isCurrentSql('s.user_id', 's.work_date') . ' ORDER BY s.id DESC LIMIT 1',
+            ['user_id' => $userId, 'live_reference_date' => $referenceDate ?? LiveWorkSession::referenceDate()]
         );
     }
 
@@ -56,8 +51,7 @@ final class WorkTimePresenceService
         $now = new DateTimeImmutable('now', new DateTimeZone('Europe/Berlin'));
         $date = (string) ($payload['work_date'] ?? $now->format('Y-m-d'));
         $referenceDate = LiveWorkSession::referenceDate($date, $now);
-        $lookupTime = in_array($action, ['check_in', 'work_start'], true) ? trim((string) ($payload['start_time'] ?? '')) : '';
-        $open = $this->openForUser($userId, $referenceDate, $lookupTime !== '' ? $lookupTime : $now->format('H:i:s'));
+        $open = $this->openForUser($userId, $referenceDate);
         if ($action === 'presence_end') {
             if ($open === null) {
                 throw new RuntimeException('Es gibt keine offene Anwesenheit. Bitte neu laden.');
@@ -118,12 +112,12 @@ final class WorkTimePresenceService
             ['user_id' => $userId, 'version_id' => $policy['policy_version_id'], 'work_date' => $date, 'started_at' => $start->format('Y-m-d H:i:s'), 'request_id' => $payload['client_request_id'], 'source' => ($payload['source'] ?? '') === 'terminal' ? 'terminal' : 'app', 'project_id' => !empty($payload['project_id']) ? (int) $payload['project_id'] : null]
         );
 
-        return $this->response('presence_only', $this->openForUser($userId, $referenceDate, $startTime));
+        return $this->response('presence_only', $this->openForUser($userId, $referenceDate));
     }
 
     public function markWorkStarted(int $userId, int $timesheetId, string $date, string $time): void
     {
-        $open = $this->openForUser($userId, LiveWorkSession::referenceDate($date), $time);
+        $open = $this->openForUser($userId, LiveWorkSession::referenceDate($date));
         if ($open !== null) {
             $this->connection->execute('UPDATE work_time_presence_sessions SET work_started_at = :started_at, work_timesheet_id = :timesheet_id WHERE id = :id', ['started_at' => $date . ' ' . $time, 'timesheet_id' => $timesheetId, 'id' => $open['id']]);
         }
