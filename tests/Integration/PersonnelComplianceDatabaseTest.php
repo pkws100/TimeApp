@@ -610,6 +610,14 @@ final class PersonnelComplianceDatabaseTest extends TestCase
 
         self::assertTrue($zip->open($legacyPath));
         $legacyManifest['schema_version'] = '20261124123000_appointment_dispatch_project_scope';
+        $postCheckoutTables = ['wawi_approved_time_events', 'pending_work_punches'];
+        $legacyManifest['database']['tables'] = array_values(array_filter(
+            $legacyManifest['database']['tables'],
+            static fn (array $entry): bool => !in_array($entry['table'], $postCheckoutTables, true)
+        ));
+        foreach ($postCheckoutTables as $table) {
+            self::assertTrue($zip->deleteName('database/' . $table . '.json'));
+        }
         self::assertTrue($zip->addFromString('manifest.json', json_encode($legacyManifest, JSON_THROW_ON_ERROR)));
         self::assertTrue($zip->close());
         $checkoutValidation = $service->validateImport(['tmp_name' => $legacyPath]);

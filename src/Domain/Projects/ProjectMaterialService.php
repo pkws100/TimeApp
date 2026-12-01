@@ -197,7 +197,7 @@ final class ProjectMaterialService
              ORDER BY start_time DESC, updated_at DESC, id DESC LIMIT 1',
             ['user_id' => $userId, 'capture_date' => $captureDate, 'live_reference_date' => $captureDate]
         );
-        $entry ??= $this->workTimeEvents?->statusForUser($userId, $captureDate)['active_work_entry'] ?? null;
+        $entry ??= $this->workTimeEvents?->statusForUser($userId, now: $capturedAt)['active_work_entry'] ?? null;
 
         $workProjectId = isset($entry['project_id']) ? (int) $entry['project_id'] : null;
         $crossProject = $workProjectId !== null && $workProjectId !== $projectId;

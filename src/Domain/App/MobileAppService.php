@@ -46,9 +46,10 @@ final class MobileAppService
         $this->userWorkdayPolicy = $userWorkdayPolicy ?? new UserWorkdayPolicy();
     }
 
-    public function dayContext(array $user): array
+    public function dayContext(array $user, ?DateTimeImmutable $now = null): array
     {
-        $now = new DateTimeImmutable('now', new DateTimeZone('Europe/Berlin'));
+        $zone = new DateTimeZone('Europe/Berlin');
+        $now = ($now ?? new DateTimeImmutable('now', $zone))->setTimezone($zone);
         $today = LiveWorkSession::referenceDate(now: $now);
         $asOf = $now->format('Y-m-d H:i:s');
         $todayWorkEntries = $this->findTodayWorkEntries((int) $user['id'], $today, $asOf);
@@ -119,7 +120,7 @@ final class MobileAppService
 
         return [
             'today' => $today,
-            'server_time' => (new \DateTimeImmutable())->format(DATE_ATOM),
+            'server_time' => $now->format(DATE_ATOM),
             'user' => [
                 'id' => (int) ($user['id'] ?? 0),
                 'employee_number' => $user['employee_number'] ?? null,

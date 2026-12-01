@@ -194,7 +194,8 @@ final class TimesheetOverlapDatabaseTest extends MariaDbTestCase
         $connection = $this->connection();
         $employee = $this->createUser();
         $project = $this->createProject();
-        $yesterday = (new DateTimeImmutable('yesterday', new DateTimeZone('Europe/Berlin')))->format('Y-m-d');
+        $early = new DateTimeImmutable('today 04:00', new DateTimeZone('Europe/Berlin'));
+        $yesterday = $early->modify('-1 day')->format('Y-m-d');
         $this->insertWork($employee, $project, $yesterday, '08:00', '10:00', 120);
         $connection->execute(
             'INSERT INTO timesheets (user_id, project_id, work_date, start_time, entry_type)
@@ -209,10 +210,13 @@ final class TimesheetOverlapDatabaseTest extends MariaDbTestCase
             new FileAttachmentService($connection, []),
         );
         $viewer = ['id' => $employee, 'permissions' => ['projects.manage']];
-        $day = $app->dayContext($viewer);
+        $day = $app->dayContext($viewer, $early);
         self::assertTrue($day['booking_overlap']);
         self::assertTrue($day['active_work_entry']['booking_overlap']);
         self::assertSame(120, $app->timesheetList($viewer, 'all')['summary']['total_net_minutes']);
+        $afterExpiry = $app->dayContext($viewer, $early->setTime(8, 0));
+        self::assertNull($afterExpiry['active_work_entry']);
+        self::assertSame(1, $afterExpiry['historical_open_work_entry_count']);
     }
 
     private function insertWork(int $employee, int $project, string $date, string $start, string $end, int $net, int $break = 0): int

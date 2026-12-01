@@ -175,7 +175,7 @@ final class WorkTimeHttpDatabaseTest extends MariaDbTestCase
         $yesterday = (new \DateTimeImmutable('yesterday'))->format('Y-m-d');
         $assignment = $policies->assign(['user_id' => $employee, 'policy_version_id' => $template['version']['id'], 'effective_from' => $tomorrow], $employee);
         $this->connection()->execute('UPDATE employee_work_time_assignments SET effective_from = :date_from, effective_to = :date_to WHERE id = :id', ['date_from' => $yesterday, 'date_to' => $yesterday, 'id' => $assignment['id']]);
-        $this->connection()->execute('INSERT INTO timesheets (user_id, created_by_user_id, work_date, start_time, entry_type, source, gross_minutes, break_minutes, net_minutes) VALUES (:user_id, :actor_id, :work_date, "22:00:00", "work", "app", 0, 0, 0)', ['user_id' => $employee, 'actor_id' => $employee, 'work_date' => $yesterday]);
+        $this->connection()->execute('INSERT INTO timesheets (user_id, created_by_user_id, work_date, start_time, entry_type, source, gross_minutes, break_minutes, net_minutes) VALUES (:user_id, :actor_id, :work_date, "23:59:59", "work", "app", 0, 0, 0)', ['user_id' => $employee, 'actor_id' => $employee, 'work_date' => $yesterday]);
         $timesheetId = $this->connection()->lastInsertId();
         $this->withRouter(function (Router $router) use ($employee, $timesheetId, $yesterday): void {
             $_SESSION['auth']['user_id'] = $employee;

@@ -395,7 +395,7 @@ final class ProjectMaterialRequestsDatabaseTest extends MariaDbTestCase
         $otherProject = $this->createProject();
         $today = $this->berlinToday()->format('Y-m-d');
         $yesterday = $this->berlinToday()->modify('-1 day')->format('Y-m-d');
-        $timesheet = $this->workEntry($user, $otherProject, $yesterday);
+        $timesheet = $this->workEntry($user, $otherProject, $yesterday, '23:59:59');
         $this->workEntry($user, $otherProject, $today, '09:00:00', '10:00:00');
         $this->workEntry($user, $otherProject, $today, '10:00:00', null, true);
         $this->workEntry($this->createUser(), $otherProject, $today);
