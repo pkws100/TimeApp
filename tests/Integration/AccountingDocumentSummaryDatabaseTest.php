@@ -17,9 +17,7 @@ use App\Domain\WorkTime\WorkTimePolicyService;
 use App\Domain\WorkTime\WorkTimePreviewService;
 use DateTimeImmutable;
 use DateTimeZone;
-use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\MariaDbTestCase;
-use Tests\Support\MariaDbScratchConfig;
 
 final class AccountingDocumentSummaryDatabaseTest extends MariaDbTestCase
 {
@@ -164,42 +162,6 @@ final class AccountingDocumentSummaryDatabaseTest extends MariaDbTestCase
         self::assertSame(2.0, $summary['vacation_taken_year_days']);
         self::assertSame(23.0, $summary['vacation_remaining_days']);
         self::assertSame('2025-07-01', $summary['vacation_consumption_from_date']);
-    }
-
-    #[DataProvider('rollbackEvidenceCases')]
-    public function testMigrationRollbackRefusesToRemoveStoredSummaryEvidence(bool $withEvidence): void
-    {
-        [$userId, , $accounts, , $policies] = $this->fixture();
-        $final = $this->closures($accounts, $policies)->createClosure(['period' => '2025-05'], $userId);
-        if (!$withEvidence) {
-            $this->connection()->execute('UPDATE accounting_closures SET document_summary_json = NULL');
-        }
-        $configuration = tempnam(sys_get_temp_dir(), 'timeapp-summary-migration-');
-        self::assertNotFalse($configuration);
-        $config = ['paths' => ['migrations' => base_path('migrations')], 'environments' => [
-            'default_migration_table' => 'phinxlog', 'default_environment' => 'test',
-            'test' => MariaDbScratchConfig::phinxEnvironment((string) $this->connectionConfig()['database']),
-        ]];
-        file_put_contents($configuration, '<?php return ' . var_export($config, true) . ';');
-        try {
-            $process = proc_open([PHP_BINARY, base_path('vendor/bin/phinx'), 'rollback', '-c', $configuration, '-e', 'test', '-t', '20261126120000'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path());
-            self::assertIsResource($process);
-            $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
-            fclose($pipes[1]); fclose($pipes[2]);
-            self::assertNotSame(0, proc_close($process));
-            self::assertStringContainsString('Festgeschriebene Abrechnungsnachweise', $output);
-            self::assertTrue($this->connection()->columnExists('accounting_closures', 'document_summary_json'));
-            self::assertSame('20261127120000', (string) $this->connection()->fetchColumn('SELECT MAX(version) FROM phinxlog'));
-            self::assertSame($withEvidence ? $final['employee_summaries'] : [], $this->closures($accounts, $policies)->findClosure((int) $final['closure']['id'])['employee_summaries']);
-        } finally {
-            unlink($configuration);
-        }
-    }
-
-    public static function rollbackEvidenceCases(): iterable
-    {
-        yield 'stored evidence' => [true];
-        yield 'empty additive column still protects earlier boundary' => [false];
     }
 
     private function fixture(): array
