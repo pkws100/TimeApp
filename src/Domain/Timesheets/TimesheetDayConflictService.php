@@ -57,7 +57,9 @@ final class TimesheetDayConflictService
         ];
         $endingBefore = '';
         $openWindow = '';
-        if ($liveStamp) {
+        // A missing end cannot extend a representable work booking beyond 24 hours.
+        // Apply that bound when validating completed admin corrections as well.
+        if ($liveStamp || !$open) {
             $bindings['open_previous_date'] = $bindings['previous_date'];
             $bindings['open_candidate_start'] = $bindings['candidate_start'];
             $openWindow = ' AND t.work_date >= :open_previous_date AND ' . LiveWorkSession::possibleEndSql('t') . ' > :open_candidate_start';

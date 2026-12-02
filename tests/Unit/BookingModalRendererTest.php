@@ -9,6 +9,19 @@ use PHPUnit\Framework\TestCase;
 
 final class BookingModalRendererTest extends TestCase
 {
+    public function testValidationErrorIsEscapedInsideTheSelectedBookingDialog(): void
+    {
+        $html = (new BookingModalRenderer())->renderModal([], ['work' => 'Arbeit'], [
+            'can_manage' => true,
+            'selected_booking' => ['id' => 147, 'entry_type' => 'work'],
+            'error_message' => '<script>alert(1)</script> Zeitkonflikt',
+        ]);
+        self::assertStringContainsString('role="alert" data-booking-error data-booking-error-id="147"', $html);
+        self::assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt; Zeitkonflikt', $html);
+        self::assertStringNotContainsString('<script>alert(1)</script>', $html);
+        self::assertGreaterThan(strpos($html, 'role="dialog"'), strpos($html, 'data-booking-error'));
+    }
+
     public function testRenderTableUsesReadOnlyRowsWithModalContext(): void
     {
         $renderer = new BookingModalRenderer();

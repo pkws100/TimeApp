@@ -235,6 +235,10 @@ HTML;
         $isDeleted = (int) ($selectedBooking['is_deleted'] ?? 0) === 1;
         $modalHidden = $selectedBooking === null ? ' hidden' : '';
         $ariaHidden = $selectedBooking === null ? 'true' : 'false';
+        $errorMessage = trim((string) ($options['error_message'] ?? ''));
+        $errorNotice = $selectedBooking !== null && $errorMessage !== ''
+            ? '<p class="notice error" role="alert" data-booking-error data-booking-error-id="' . (int) $selectedBooking['id'] . '">' . $this->e($errorMessage) . '</p>'
+            : '';
         $workDate = $this->e((string) ($selectedBooking['work_date'] ?? ''));
         $projectId = ($selectedBooking['project_id'] ?? null) === null ? '__none__' : (string) $selectedBooking['project_id'];
         $entryType = (string) ($selectedBooking['entry_type'] ?? 'work');
@@ -308,6 +312,7 @@ HTML
             </div>
             <button type="button" class="button button-secondary admin-modal__close" data-booking-modal-close>Schliessen</button>
         </div>
+        {$errorNotice}
         <div class="admin-modal__summary">
             <div class="admin-modal__summary-card">
                 <span class="muted">Mitarbeiter</span>
