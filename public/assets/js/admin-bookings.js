@@ -476,6 +476,10 @@
         modal.hidden = false;
         modal.setAttribute('aria-hidden', 'false');
         modal.dataset.activeBookingId = String(booking.id || '');
+        var bookingError = modal.querySelector('[data-booking-error]');
+        if (bookingError) {
+            bookingError.hidden = bookingError.dataset.bookingErrorId !== modal.dataset.activeBookingId;
+        }
         modal.__lastTrigger = trigger || null;
 
         var employee = modal.querySelector('[data-booking-modal-employee]');

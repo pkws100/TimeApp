@@ -17,6 +17,22 @@ use Tests\Support\MariaDbTestCase;
 
 final class TimesheetWorkOverlapDatabaseTest extends MariaDbTestCase
 {
+    public function testCompletedAdminCorrectionIgnoresExpiredOpenWorkButKeepsNearOverlapBlocked(): void
+    {
+        $admin = $this->createUser();
+        $employee = $this->createUser();
+        $old = $this->seedWork($employee, '2026-09-24', '07:31', null);
+        $booking = $this->seedWork($employee, '2026-11-19', '07:29', null);
+        $service = $this->adminService();
+        $corrected = $service->update($booking, ['start_time' => '09:00', 'end_time' => '15:30', 'break_minutes' => 30], $admin, 'Fehlende Endzeit nachtragen');
+        self::assertSame('15:30:00', $corrected['end_time']);
+        self::assertSame(360, $corrected['net_minutes']);
+        self::assertNull($this->connection()->fetchColumn('SELECT end_time FROM timesheets WHERE id = :id', ['id' => $old]));
+
+        $this->seedWork($employee, '2026-11-18', '22:00', null);
+        $this->assertAdminOverlap(fn () => $service->update($booking, ['start_time' => '08:00'], $admin, 'Nachtkonflikt muss gesperrt bleiben'));
+    }
+
     public function testManualCreationRejectsOverlapAcrossProjectsAndAllowsAdjacentIntervals(): void
     {
         $admin = $this->createUser();

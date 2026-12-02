@@ -310,6 +310,9 @@ HTML;
                 'can_view_attachments' => true,
                 'document_statuses' => $this->documentStatusService->activeList(),
                 'selected_booking' => $this->selectedBooking($request),
+                'error_message' => $request->query('error')
+                    ? html_entity_decode(strip_tags($notice), ENT_QUOTES | ENT_HTML5, 'UTF-8')
+                    : '',
                 'absence_reason_options' => $this->bookingService->absenceReasonOptions(),
             ]
         );
