@@ -180,7 +180,9 @@ test.describe('real revisable account workflow', () => {
     const restoreForm = page.locator('form[action="/admin/bookings/' + restoreBookingId + '/restore"]');
     await restoreForm.locator('textarea[name="change_reason"]').fill('Playwright Restore-Konflikt');
     await restoreForm.getByRole('button', { name: 'Wiederherstellen' }).click();
-    await expect(page.getByText('Die Buchung konnte nicht wiederhergestellt werden. Bitte Begruendung und Datensatz pruefen.')).toBeVisible();
+    const restoreError = page.locator('[data-booking-modal]:not([hidden]) [data-booking-error]');
+    await expect(restoreError).toBeVisible();
+    await expect(restoreError).toContainText('Die Buchung konnte nicht wiederhergestellt werden. Bitte Begruendung und Datensatz pruefen.');
 
     const closureYear = process.env.UI_TEST_CLOSURE_YEAR;
     const closureDateFrom = process.env.UI_TEST_CLOSURE_DATE_FROM;
