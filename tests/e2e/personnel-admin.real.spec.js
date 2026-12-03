@@ -266,8 +266,15 @@ test.describe('Digitale Personalakte im isolierten Testbetrieb', () => {
     await choose.getByRole('button', { name: 'Mitarbeiter übernehmen' }).click();
     const correct = page.locator('form[action$="/correct"]');
     await expect(correct.getByLabel('Dokumenttyp')).toHaveValue(String(type));
+    await expect(correct.locator('input[name="replacement_employee_id"]')).toHaveValue(String(foreign.id));
     await correct.getByRole('checkbox').check();
-    await correct.getByRole('button', { name: 'Korrigierte Zuordnung speichern' }).click();
+    expect(await correct.evaluate(form => Array.from(form.elements)
+      .filter(field => field.willValidate && !field.validity.valid).map(field => field.name))).toEqual([]);
+    const [corrected] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/correct')),
+      correct.getByRole('button', { name: 'Korrigierte Zuordnung speichern' }).click()
+    ]);
+    expect(corrected.status(), 'Correction POST must redirect after the atomic archive/create operation').toBe(303);
     await expect(page.getByText(/Die neue Zuordnung wurde angelegt/)).toBeVisible();
     await expect(page).not.toHaveURL(oldDocument);
     await expect(page.getByRole('link', { name: foreign.name, exact: true })).toBeVisible();
