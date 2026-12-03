@@ -62,8 +62,8 @@ final class AutomaticPauseDatabaseTest extends MariaDbTestCase
         [$id, $date, $sync, $pauses, $admin] = $this->fixture();
         $sync->sync($id, ['action' => 'check_in', 'client_request_id' => 'first-in', 'work_date' => $date, 'start_time' => '08:00']);
         $first = $sync->sync($id, ['action' => 'check_out', 'client_request_id' => 'first-out', 'work_date' => $date, 'end_time' => '12:00'])['timesheet'];
-        $sync->sync($id, ['action' => 'check_in', 'client_request_id' => 'second-in', 'work_date' => $date, 'start_time' => '12:00']);
-        $second = $sync->sync($id, ['action' => 'check_out', 'client_request_id' => 'second-out', 'work_date' => $date, 'end_time' => '16:00'])['timesheet'];
+        $secondIn = $sync->sync($id, ['action' => 'check_in', 'client_request_id' => 'second-in', 'work_date' => $date, 'start_time' => '12:00'])['timesheet'];
+        $second = $sync->sync($id, ['action' => 'check_out', 'client_request_id' => 'second-out', 'work_date' => $date, 'end_time' => '16:00', 'expected_timesheet_id' => $secondIn['id']])['timesheet'];
         self::assertSame(45, (int) $this->connection()->fetchColumn('SELECT SUM(modelled_break_minutes) FROM timesheets WHERE is_deleted=0'));
         self::assertSame(435, (int) $this->connection()->fetchColumn('SELECT SUM(net_minutes) FROM timesheets WHERE is_deleted=0'));
         $admin->archive($first['id'], $id, 'Synthetische Korrektur');
@@ -119,7 +119,7 @@ final class AutomaticPauseDatabaseTest extends MariaDbTestCase
             VALUES (:id,:user,"Testkunde","Bestaetigt","protected/test.png",:hash,NOW(),:actor)', ['id' => $first['id'], 'user' => $id, 'hash' => str_repeat('b',64), 'actor' => $id]);
         $second = $sync->sync($id, ['action' => 'check_in', 'client_request_id' => 'protected-second-in', 'work_date' => $date, 'start_time' => '12:00'])['timesheet'];
         try {
-            $sync->sync($id, ['action' => 'check_out', 'client_request_id' => 'protected-second-out', 'work_date' => $date, 'end_time' => '16:00']);
+            $sync->sync($id, ['action' => 'check_out', 'client_request_id' => 'protected-second-out', 'work_date' => $date, 'end_time' => '16:00', 'expected_timesheet_id' => $second['id']]);
             self::fail('A protected previous booking cannot be silently redistributed.');
         } catch (InvalidArgumentException $exception) {
             self::assertStringContainsString('bestaetigte Tagesbuchung', $exception->getMessage());
@@ -140,8 +140,8 @@ final class AutomaticPauseDatabaseTest extends MariaDbTestCase
             $policies->assign($input + ['confirm_impact' => '1'], $id, 'night-test');
         }
         $first = $sync->sync($id, ['action' => 'upsert', 'client_request_id' => 'outside-session', 'work_date' => $date, 'start_time' => '17:00', 'end_time' => '21:00'])['timesheet'];
-        $sync->sync($id, ['action' => 'check_in', 'client_request_id' => 'night-in', 'work_date' => $date, 'start_time' => '22:00']);
-        $night = $sync->sync($id, ['action' => 'check_out', 'client_request_id' => 'night-out', 'work_date' => $date, 'end_time' => '06:00'])['timesheet'];
+        $nightIn = $sync->sync($id, ['action' => 'check_in', 'client_request_id' => 'night-in', 'work_date' => $date, 'start_time' => '22:00'])['timesheet'];
+        $night = $sync->sync($id, ['action' => 'check_out', 'client_request_id' => 'night-out', 'work_date' => $date, 'end_time' => '06:00', 'expected_timesheet_id' => $nightIn['id']])['timesheet'];
         self::assertSame(0, (int) $this->connection()->fetchColumn('SELECT modelled_break_minutes FROM timesheets WHERE id=:id', ['id' => $first['id']]));
         self::assertSame(45, $night['modelled_break_minutes']);
         $preview = new WorkTimePreviewService($this->connection(), $policies);
