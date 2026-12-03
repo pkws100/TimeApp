@@ -71,6 +71,7 @@
         projectOrdersOffline: {},
         projectOrdersUpdatedAt: {},
         projectMaterials: {},
+        projectMaterialsReadDenied: {},
         projectMaterialsLoading: false,
         projectMaterialsOffline: false,
         projectMaterialsUpdatedAt: {},
@@ -505,6 +506,7 @@
         state.projectOrdersOffline = {};
         state.projectOrdersUpdatedAt = {};
         state.projectMaterials = {};
+        state.projectMaterialsReadDenied = {};
         state.projectMaterialsLoading = false;
         state.projectMaterialsOffline = false;
         state.projectMaterialsUpdatedAt = {};
@@ -2636,6 +2638,10 @@
             return '<section class="app-card app-grid"><div><p class="muted">Material</p><h2>Materialdokumentation</h2><p>Bitte zuerst ein Projekt auswaehlen.</p></div></section>';
         }
 
+        if (state.projectMaterialsReadDenied[String(projectId)]) {
+            return '<section class="app-card app-grid"><div><p class="muted">Material</p><h2>Materialdokumentation</h2>'
+                + '<p role="alert">Keine Leseberechtigung fuer Materialeintraege dieses Projekts. Andere Projektbereiche bleiben verfuegbar.</p></div></section>';
+        }
         const items = state.projectMaterials[String(projectId)] || [];
         const draft = projectMaterialDraft(projectId);
         const busy = isBusy('project_material') && state.projectMaterialSavingProjectId === projectId;
@@ -6581,6 +6587,7 @@
             }
 
             state.projectMaterials[String(projectId)] = cached && Array.isArray(cached.items) ? cached.items : [];
+            state.projectMaterialsReadDenied[String(projectId)] = !!state.projectMaterialsReadDenied[String(projectId)] || !!(cached && cached.access_denied);
             state.projectMaterialsUpdatedAt[String(projectId)] = cached ? cached.cached_at || null : null;
             state.projectMaterialsOffline = true;
             state.projectMaterialsLoading = false;
@@ -6602,6 +6609,7 @@
             }
 
             state.projectMaterials[String(projectId)] = items;
+            state.projectMaterialsReadDenied[String(projectId)] = false;
             state.projectMaterialsUpdatedAt[String(projectId)] = cachedAt;
             state.projectMaterialsOffline = false;
             await cacheSet(cacheKey, {
@@ -6613,6 +6621,19 @@
                 return;
             }
 
+            if (error.httpStatus === 403 && error.code === 'project_material_read_denied') {
+                state.projectMaterials[String(projectId)] = [];
+                state.projectMaterialsUpdatedAt[String(projectId)] = null;
+                state.projectMaterialsReadDenied[String(projectId)] = true;
+                state.projectMaterialsOffline = false;
+                try {
+                    await cacheSet(cacheKey, { items: [], access_denied: true, cached_at: null }, current);
+                } catch (storageError) {
+                    try { await cacheDelete(cacheKey, current); } catch (cleanupError) { /* Keep the in-session denial fail-closed. */ }
+                }
+                if (current()) showFeedback('error', friendlyMessage(error.message, 'Materialeintraege duerfen nicht gelesen werden.'));
+                return;
+            }
             if (error.httpStatus === 403 || error.httpStatus === 404) {
                 await denyProjectAccess(projectId, context);
                 return;
@@ -6625,6 +6646,7 @@
             }
 
             state.projectMaterials[String(projectId)] = cached && Array.isArray(cached.items) ? cached.items : [];
+            state.projectMaterialsReadDenied[String(projectId)] = !!state.projectMaterialsReadDenied[String(projectId)] || !!(cached && cached.access_denied);
             state.projectMaterialsUpdatedAt[String(projectId)] = cached ? cached.cached_at || null : null;
             state.projectMaterialsOffline = true;
 

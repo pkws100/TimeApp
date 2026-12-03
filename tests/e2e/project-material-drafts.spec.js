@@ -93,7 +93,7 @@ async function materialApp(page, initialPath = '/app/projektwahl?project=1') {
           held.started.resolve();
           await held.release.promise;
         }
-        if (state.materialError) return json({ message: state.materialError.message }, state.materialError.status);
+        if (state.materialError) return json({ message: state.materialError.message, code: state.materialError.code }, state.materialError.status);
         return json({ ok: true, data: state.materials[projectId] || [] });
       }
       const payload = request.postDataJSON();
@@ -659,6 +659,26 @@ test('a confirmed material access denial removes the durable draft before a late
   await refresh(page, state);
   await page.reload();
   await expect(page.locator('main')).not.toContainText('Zugriff auf Material entzogen');
+});
+
+test('a material-only read denial preserves the project and durable drafts, also offline', async ({ page }) => {
+  const state = await materialApp(page);
+  await fillMaterial(page, 'Entwurf bleibt erhalten');
+  await waitDraft(page, 'Entwurf bleibt erhalten');
+  state.materialError = { status: 403, code: 'project_material_read_denied', message: 'Materiallesen nicht freigegeben' };
+  await refresh(page, state);
+  await expect(page.locator('#projectSelect')).toHaveValue('1');
+  await expect(page.getByText('Andere Projektbereiche bleiben verfuegbar.', { exact: false })).toBeVisible();
+  await expect(page.locator('#projectMaterialForm')).toHaveCount(0);
+  await waitDraft(page, 'Entwurf bleibt erhalten');
+  await page.context().setOffline(true);
+  await page.reload();
+  await expect(page.locator('#projectSelect')).toHaveValue('1');
+  await expect(page.getByText('Andere Projektbereiche bleiben verfuegbar.', { exact: false })).toBeVisible();
+  await page.context().setOffline(false);
+  state.materialError = null;
+  await refresh(page, state);
+  await expect(page.locator('#projectMaterialDescription')).toHaveValue('Entwurf bleibt erhalten');
 });
 
 test('logout purges the current employee material drafts and late old responses cannot recreate them', async ({ page }) => {

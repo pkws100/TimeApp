@@ -33,7 +33,8 @@ final class ProjectMaterialService
     {
         $includeArchived = $scope === 'all' && $this->projectAccessService->canManage($user);
         if (!$this->projectAccessService->canReadMaterials($user, $projectId)) {
-            throw new ProjectAccessDeniedException('Keine Berechtigung fuer dieses Projekt.');
+            throw new ProjectAccessDeniedException('Keine Leseberechtigung fuer Materialeintraege dieses Projekts.',
+                $this->projectAccessService->canAccess($user, $projectId, $includeArchived) ? ProjectAccessDeniedException::MATERIAL_READ_DENIED : null);
         }
 
         if (!$this->connection->tableExists('project_material_entries')) {

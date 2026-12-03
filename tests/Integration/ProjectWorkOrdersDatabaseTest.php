@@ -280,7 +280,7 @@ final class ProjectWorkOrdersDatabaseTest extends MariaDbTestCase
             try {
                 $service->list($this->actor($otherId, [$permission]), $projectId);
                 self::fail($permission . ' darf ohne Mitgliedschaft keine Materialdaten lesen.');
-            } catch (ProjectAccessDeniedException) { self::assertTrue(true); }
+            } catch (ProjectAccessDeniedException $exception) { self::assertSame(ProjectAccessDeniedException::MATERIAL_READ_DENIED,$exception->reason); }
             try {
                 $service->create($this->actor($otherId, [$permission]), $projectId, ['description'=>'Nicht erlaubt','quantity'=>'1','work_date'=>date('Y-m-d')]);
                 self::fail($permission . ' darf ohne Projektzuordnung keinen Materialzugriff gewaehren.');
