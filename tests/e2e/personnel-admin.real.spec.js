@@ -257,9 +257,7 @@ test.describe('Digitale Personalakte im isolierten Testbetrieb', () => {
     });
     page.on('response', response => {
       if (response.request().isNavigationRequest()) {
-        responses.push((async () => ({ status: response.status(), method: response.request().method(),
-          path: new URL(response.url()).pathname.replace(/\d+/g, ':id'),
-          notice: (await response.text().catch(() => '')).includes('Die neue Zuordnung wurde angelegt') }))());
+        responses.push(response);
       }
     });
     await login(page, admin);
@@ -287,7 +285,22 @@ test.describe('Digitale Personalakte im isolierten Testbetrieb', () => {
       correct.getByRole('button', { name: 'Korrigierte Zuordnung speichern' }).click()
     ]);
     expect(corrected.status(), 'Correction POST must redirect after the atomic archive/create operation').toBe(303);
-    await expect(page.getByText(/Die neue Zuordnung wurde angelegt/), JSON.stringify({ navigation, responses: await Promise.all(responses) })).toBeVisible();
+    try {
+      await expect(page.getByText(/Die neue Zuordnung wurde angelegt/)).toBeVisible();
+    } catch (failure) {
+      const observed = await Promise.all(responses.map(async response => ({
+        status: response.status(), method: response.request().method(),
+        path: new URL(response.url()).pathname.replace(/\d+/g, ':id'),
+        notice: (await response.text().catch(() => '')).includes('Die neue Zuordnung wurde angelegt')
+      })));
+      const state = await page.evaluate(() => ({
+        path: location.pathname.replace(/\d+/g, ':id'),
+        recordsHidden: document.querySelector('[data-personnel-records]')?.hidden,
+        notice: document.body.textContent.includes('Die neue Zuordnung wurde angelegt')
+      }));
+      failure.message += '\nSanitized correction navigation: ' + JSON.stringify({ navigation, responses: observed, state });
+      throw failure;
+    }
     await expect(page).not.toHaveURL(oldDocument);
     await expect(page.getByRole('link', { name: foreign.name, exact: true })).toBeVisible();
     await page.goto(oldDocument);
