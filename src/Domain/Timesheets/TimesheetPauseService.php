@@ -6,6 +6,7 @@ namespace App\Domain\Timesheets;
 
 use App\Domain\WorkTime\WorkTimeLocalTime;
 use App\Domain\WorkTime\WorkTimePolicyService;
+use App\Domain\WorkTime\WorkTimePreviewService;
 use App\Domain\WorkTime\WorkTimeWindowCalculator;
 use App\Infrastructure\Database\DatabaseConnection;
 use DateTimeImmutable;
@@ -90,11 +91,14 @@ final class TimesheetPauseService
                 $this->validateEvidence($entry, $entry['breaks']);
                 $window = $windows->assignedPolicyFor($userId, $date);
                 if ($window !== null) {
+                    $calendarWindows = (new WorkTimePreviewService($this->connection, $windows))->windowOverrides(
+                        $entry, $window, fn (string $day): ?array => $windows->assignedPolicyFor($userId, $day)
+                    );
                     $endDate = $entry['end_time'] < $entry['start_time'] ? (new DateTimeImmutable($date))->modify('+1 day')->format('Y-m-d') : $date;
                     $intervals = array_values(array_filter($entry['breaks'], static fn (array $b): bool => !empty($b['break_started_at']) && !empty($b['break_ended_at'])));
                     $calculation = (new WorkTimeWindowCalculator())->calculate(
                         [['start' => $date . ' ' . $entry['start_time'], 'end' => $endDate . ' ' . $entry['end_time']]],
-                        array_map(static fn (array $b): array => ['start' => $b['break_started_at'], 'end' => $b['break_ended_at']], $intervals), $window, $date
+                        array_map(static fn (array $b): array => ['start' => $b['break_started_at'], 'end' => $b['break_ended_at']], $intervals), $window, $date, [], null, $calendarWindows
                     );
                     $entry['model_inside_capacity'] = $calculation['inside_window_minutes'] ?? 0;
                 }

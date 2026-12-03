@@ -108,4 +108,44 @@ final class AutomaticPauseDatabaseTest extends MariaDbTestCase
         $admin->update($entry['id'], ['end_time' => ''], $id, 'Synthetisch wieder geoeffnet');
         self::assertSame(0, (int) $db->fetchColumn('SELECT modelled_break_minutes FROM timesheets WHERE id=:id', ['id' => $entry['id']]));
     }
+
+    public function testProtectedEarlierBookingPreventsPartialDailyRedistribution(): void
+    {
+        [$id, $date, $sync] = $this->fixture();
+        $sync->sync($id, ['action' => 'check_in', 'client_request_id' => 'protected-first-in', 'work_date' => $date, 'start_time' => '08:00']);
+        $first = $sync->sync($id, ['action' => 'check_out', 'client_request_id' => 'protected-first-out', 'work_date' => $date, 'end_time' => '12:00'])['timesheet'];
+        $db = $this->connection();
+        $db->execute('INSERT INTO timesheet_customer_signatures (timesheet_id,user_id,customer_name,confirmation_text,signature_storage_path,signature_sha256,signed_at,created_by_user_id)
+            VALUES (:id,:user,"Testkunde","Bestaetigt","protected/test.png",:hash,NOW(),:actor)', ['id' => $first['id'], 'user' => $id, 'hash' => str_repeat('b',64), 'actor' => $id]);
+        $second = $sync->sync($id, ['action' => 'check_in', 'client_request_id' => 'protected-second-in', 'work_date' => $date, 'start_time' => '12:00'])['timesheet'];
+        try {
+            $sync->sync($id, ['action' => 'check_out', 'client_request_id' => 'protected-second-out', 'work_date' => $date, 'end_time' => '16:00']);
+            self::fail('A protected previous booking cannot be silently redistributed.');
+        } catch (InvalidArgumentException $exception) {
+            self::assertStringContainsString('bestaetigte Tagesbuchung', $exception->getMessage());
+        }
+        self::assertSame(0, (int) $db->fetchColumn('SELECT modelled_break_minutes FROM timesheets WHERE id=:id', ['id' => $first['id']]));
+        self::assertNull($db->fetchColumn('SELECT end_time FROM timesheets WHERE id=:id', ['id' => $second['id']]));
+    }
+
+    public function testNightAllocationUsesDatedNextDayCoreWindow(): void
+    {
+        [$id, $date, $sync, $pauses] = $this->fixture();
+        $next = (new DateTimeImmutable($date))->modify('+1 day')->format('Y-m-d');
+        $policies = new WorkTimePolicyService($this->connection(), true);
+        foreach ([[$date, $date, '09:00', '15:00'], [$next, '', '00:00', '06:00']] as [$from, $to, $start, $end]) {
+            $version = $policies->createTemplate(['name' => 'Datierter Test ' . $from, 'windows' => array_fill(1, 7, [['start' => $start, 'end' => $end]]), 'checkout_mode' => 'manual'], $id)['version'];
+            $input = ['user_id' => $id, 'policy_version_id' => $version['id'], 'effective_from' => $from, 'effective_to' => $to, 'reason' => 'Synthetischer datierter Fensterwechsel'];
+            $input['preview_token'] = $policies->assignmentPreview($input, $id, 'night-test')['preview_token'];
+            $policies->assign($input + ['confirm_impact' => '1'], $id, 'night-test');
+        }
+        $first = $sync->sync($id, ['action' => 'upsert', 'client_request_id' => 'outside-session', 'work_date' => $date, 'start_time' => '17:00', 'end_time' => '21:00'])['timesheet'];
+        $sync->sync($id, ['action' => 'check_in', 'client_request_id' => 'night-in', 'work_date' => $date, 'start_time' => '22:00']);
+        $night = $sync->sync($id, ['action' => 'check_out', 'client_request_id' => 'night-out', 'work_date' => $date, 'end_time' => '06:00'])['timesheet'];
+        self::assertSame(0, (int) $this->connection()->fetchColumn('SELECT modelled_break_minutes FROM timesheets WHERE id=:id', ['id' => $first['id']]));
+        self::assertSame(45, $night['modelled_break_minutes']);
+        $preview = new WorkTimePreviewService($this->connection(), $policies);
+        $preview->setPauseService($pauses);
+        self::assertSame(315, $preview->forTimesheet($this->connection()->fetchOne('SELECT * FROM timesheets WHERE id=:id', ['id' => $night['id']]))['calculation']['inside_window_minutes']);
+    }
 }

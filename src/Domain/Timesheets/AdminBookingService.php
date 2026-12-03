@@ -1317,6 +1317,7 @@ final class AdminBookingService
             'gross_minutes' => (int) ($row['gross_minutes'] ?? 0),
             'break_minutes' => (int) ($row['break_minutes'] ?? 0),
             'net_minutes' => (int) ($row['net_minutes'] ?? 0),
+            'modelled_break_minutes' => (int) ($row['modelled_break_minutes'] ?? 0),
             'booking_overlap' => !empty($row['booking_overlap']),
             'credited_minutes' => isset($row['credited_minutes']) ? (int) $row['credited_minutes'] : null,
             'expenses_amount' => (string) ($row['expenses_amount'] ?? '0.00'),
