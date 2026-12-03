@@ -216,6 +216,15 @@ final class AdminCalendarServiceTest extends TestCase
         self::assertSame([], $service->summarizeDay($futureDate->format('Y-m-d'), [])['missing_users']);
     }
 
+    public function testExplicitEmploymentStartBoundsMissingAndOverridesTechnicalCreationDate(): void
+    {
+        $service=$this->serviceWithActiveUserRows([$this->activeUser([
+            'employment_start_date'=>'2026-05-12','created_at'=>'2026-06-01 10:00:00','workdays_mask'=>'1,2,3,4,5',
+        ])]);
+        self::assertSame(0,$service->summarizeDay('2026-05-11',[])['missing_count']);
+        self::assertSame(1,$service->summarizeDay('2026-05-12',[])['missing_count']);
+    }
+
     public function testDaySummaryDoesNotDeriveMissingWhenCalendarPolicyDisablesTracking(): void
     {
         $service = $this->serviceWithActiveUserRows(

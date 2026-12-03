@@ -617,6 +617,20 @@ final class AdminManagementControllerTest extends TestCase
         self::assertStringContainsString('name="role_ids[]" value="1" checked', $html);
     }
 
+    public function testUserStoreShowsEmploymentDateValidationAtTheField(): void
+    {
+        $_SESSION['_csrf_token']='valid-token';
+        $response=$this->controllerWithRoles()->userStore(new Request('POST','/admin/users',[],[
+            'csrf_token'=>'valid-token','employee_number'=>'M-ENTRY','first_name'=>'Neue','last_name'=>'Person',
+            'email'=>'entry@example.test','password'=>'secret123','employment_status'=>'active',
+            'employment_start_date'=>'2026-02-31','target_hours_month'=>'160','role_ids'=>['1'],
+        ],[],[],[]));
+        self::assertSame(422,$response->status());
+        $html=$this->responseContent($response);
+        self::assertStringContainsString('Bitte ein gueltiges Eintrittsdatum ab 1900 angeben.',$html);
+        self::assertStringContainsString('name="employment_start_date" min="1900-01-01" value="2026-02-31" aria-invalid="true"',$html);
+    }
+
     public function testUserFormClearsPasswordWhenRenderingStorageError(): void
     {
         $controller = $this->controllerWithRoles();

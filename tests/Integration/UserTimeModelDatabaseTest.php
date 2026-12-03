@@ -65,6 +65,34 @@ final class UserTimeModelDatabaseTest extends MariaDbTestCase
         );
     }
 
+    public function testEmploymentStartAtCutoverIsAllowedPreservedAndDoesNotRewriteHistory(): void
+    {
+        $adminId=$this->createUser();
+        $userId=$this->createUser();
+        $this->seedActiveCutoverMovement($userId,$adminId);
+        $this->connection()->execute('INSERT INTO timesheets (user_id,work_date,start_time,end_time,gross_minutes,break_minutes,net_minutes,entry_type,source)
+            VALUES (:user,"2025-12-31","08:00","09:00",60,0,60,"work","admin")',['user'=>$userId]);
+        $before=$this->connection()->fetchAll('SELECT * FROM timesheets WHERE user_id=:user',['user'=>$userId]);
+        $created=$this->connection()->fetchColumn('SELECT created_at FROM users WHERE id=:id',['id'=>$userId]);
+        $service=new UserService($this->connection());
+        $updated=$service->update($userId,$this->payload($service->find($userId),['employment_start_date'=>'2026-01-01']));
+        self::assertSame('2026-01-01',$updated['employment_start_date']);
+        self::assertSame($created,$this->connection()->fetchColumn('SELECT created_at FROM users WHERE id=:id',['id'=>$userId]));
+        self::assertSame($before,$this->connection()->fetchAll('SELECT * FROM timesheets WHERE user_id=:user',['user'=>$userId]));
+        $updated=$service->update($userId,$this->payload($updated,['phone'=>'+49 1234']));
+        self::assertSame('2026-01-01',$updated['employment_start_date']);
+        $this->expectException(InvalidArgumentException::class);
+        $service->update($userId,$this->payload($updated,['employment_start_date'=>'2026-01-02']));
+    }
+
+    public function testInvalidEmploymentDateIsNotStored(): void
+    {
+        $userId=$this->createUser();
+        $service=new UserService($this->connection());
+        $this->expectException(InvalidArgumentException::class);
+        $service->update($userId,$this->payload($service->find($userId),['employment_start_date'=>'2026-02-31']));
+    }
+
     private function payload(array $user, array $overrides): array
     {
         return $overrides + [

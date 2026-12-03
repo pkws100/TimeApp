@@ -1475,6 +1475,7 @@ final class TimeAccountService
             $this->columnOrLiteral('target_hours_mode', '"month"', 'target_hours_mode'),
             $this->columnOrLiteral('target_hours_week', 'NULL', 'target_hours_week'),
             $this->columnOrLiteral('workdays_mask', '"1,2,3,4,5"', 'workdays_mask'),
+            $this->columnOrLiteral('employment_start_date', 'NULL', 'employment_start_date'),
             $this->columnOrLiteral('vacation_days_year', '0', 'vacation_days_year'),
             $this->columnOrLiteral('vacation_carryover_days', '0', 'vacation_carryover_days'),
         ];
@@ -1493,6 +1494,7 @@ final class TimeAccountService
 
         return $this->connection->fetchAll(
             'SELECT id, employee_number, first_name, last_name, email,
+                    ' . $this->columnOrLiteral('employment_start_date', 'NULL', 'employment_start_date') . ',
                     workdays_mask, vacation_days_year, vacation_carryover_days,
                     ' . $this->columnOrLiteral('time_tracking_required', '1', 'time_tracking_required') . '
              FROM users

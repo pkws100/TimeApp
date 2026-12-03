@@ -56,6 +56,9 @@ final class UserWorkdayPolicy
             return false;
         }
 
+        $start=trim((string)($user['employment_start_date'] ?? ''));
+        if ($start !== '' && $date->format('Y-m-d') < $start) { return false; }
+
         return in_array((int) $date->format('N'), $this->scheduledWorkdays($user), true);
     }
 

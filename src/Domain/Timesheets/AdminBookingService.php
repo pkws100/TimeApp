@@ -1178,6 +1178,7 @@ final class AdminBookingService
             $this->userColumnOrLiteral('target_hours_mode', '"month"', 'target_hours_mode'),
             $this->userColumnOrLiteral('target_hours_week', 'NULL', 'target_hours_week'),
             $this->userColumnOrLiteral('workdays_mask', '"1,2,3,4,5"', 'workdays_mask'),
+            $this->userColumnOrLiteral('employment_start_date', 'NULL', 'employment_start_date'),
         ];
 
         return $this->connection->fetchOne(

@@ -23,6 +23,13 @@ Die Übersicht wird mit neuen Abschlüssen gespeichert. Historische Abschlüsse
 ohne diese Nachweise erhalten keine aus heutigen Daten ergänzte Übersicht.
 Projektdateien enthalten sie aus Datenschutzgründen nicht.
 
+Ein optionales Eintrittsdatum in der Benutzerverwaltung begrenzt Sollstunden
+und abgeleitetes Fehlen. Vor Eintritt bleiben vorhandene Buchungen sichtbar,
+es entstehen aber keine Sollstunden, Feiertagsreduktionen oder fehlenden Tage.
+Bei Monatssoll wird nur der anteilige Zeitraum ab Eintritt angesetzt. Ein
+leeres Eintrittsdatum bewahrt das bisherige Verhalten. Änderungen, die eine
+aktive Zeitkontogeneration rückwirkend verändern würden, bleiben geschützt.
+
 ## Urlaub und Krankheit
 
 - **Urlaub im Zeitraum** zählt bezahlte Urlaubstage im gewählten Abrechnungszeitraum bis zum Standdatum. Unbezahlter Urlaub wird separat ausgewiesen und verbraucht keinen Erholungsurlaub.

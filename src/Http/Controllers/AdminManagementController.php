@@ -1205,6 +1205,7 @@ HTML;
     <div class="form-field"><label for="phone">Telefon</label><input id="phone" name="phone" value="{$this->field($user, 'phone')}"></div>
     <div{$this->fieldWrapperClass($formErrors, 'password')}><label for="password">Passwort</label><input id="password" name="password" type="password" {$this->required(!$isEdit)}{$this->fieldInvalidAttribute($formErrors, 'password')}>{$this->fieldErrorMarkup($formErrors, 'password')}</div>
     <div{$this->fieldWrapperClass($formErrors, 'employment_status')}><label for="employment_status">Status</label>{$this->select('employment_status', ['active' => 'Aktiv', 'inactive' => 'Inaktiv', 'terminated' => 'Ausgeschieden'], (string) ($user['employment_status'] ?? 'active'), $this->fieldInvalidAttribute($formErrors, 'employment_status'))}{$this->fieldErrorMarkup($formErrors, 'employment_status')}</div>
+    <div{$this->fieldWrapperClass($formErrors, 'employment_start_date')}><label for="employment_start_date">Eintrittsdatum</label><input id="employment_start_date" type="date" name="employment_start_date" min="1900-01-01" value="{$this->e((string) ($user['employment_start_date'] ?? ''))}"{$this->fieldInvalidAttribute($formErrors, 'employment_start_date')}>{$this->fieldErrorMarkup($formErrors, 'employment_start_date')}<small class="muted">Vor diesem Datum entstehen keine Sollstunden oder abgeleiteten Fehlzeiten. Bestehende Buchungen bleiben erhalten. Leer = bisheriges Verhalten.</small></div>
     <div{$this->fieldWrapperClass($formErrors, 'target_hours_mode')}><label for="target_hours_mode">Sollstundenmodell</label>{$this->select('target_hours_mode', ['month' => 'Monatssoll', 'week' => 'Wochensoll'], $targetHoursMode, $this->fieldInvalidAttribute($formErrors, 'target_hours_mode'))}{$this->fieldErrorMarkup($formErrors, 'target_hours_mode')}</div>
     <div{$this->fieldWrapperClass($formErrors, 'target_hours_month')}><label for="target_hours_month">Sollstunden / Monat</label><input id="target_hours_month" name="target_hours_month" type="number" step="0.01" value="{$this->field($user, 'target_hours_month')}"{$this->fieldInvalidAttribute($formErrors, 'target_hours_month')}>{$this->fieldErrorMarkup($formErrors, 'target_hours_month')}</div>
     <div{$this->fieldWrapperClass($formErrors, 'target_hours_week')}><label for="target_hours_week">Sollstunden / Woche</label><input id="target_hours_week" name="target_hours_week" type="number" step="0.01" value="{$this->field($user, 'target_hours_week')}"{$this->fieldInvalidAttribute($formErrors, 'target_hours_week')}><p class="muted">Bei Wochensoll ist ein Wert groesser als 0 erforderlich. Fuer die Zeitkontoberechnung wird dann das Wochensoll verwendet; das Monatssoll bleibt als gueltiger Stammdatenwert gespeichert.</p>{$this->fieldErrorMarkup($formErrors, 'target_hours_week')}</div>
@@ -1380,6 +1381,13 @@ HTML;
         $employeeNumber = trim((string) ($payload['employee_number'] ?? ''));
         $password = trim((string) ($payload['password'] ?? ''));
         $status = trim((string) ($payload['employment_status'] ?? 'active'));
+        $employmentStart=trim((string)($payload['employment_start_date'] ?? ''));
+        if ($employmentStart !== '') {
+            $date=\DateTimeImmutable::createFromFormat('!Y-m-d',$employmentStart);
+            if (!$date || $date->format('Y-m-d') !== $employmentStart || $employmentStart < '1900-01-01') {
+                $errors['employment_start_date'][]='Bitte ein gueltiges Eintrittsdatum ab 1900 angeben.';
+            }
+        }
         $targetHours = trim((string) ($payload['target_hours_month'] ?? ''));
         $targetHoursMode = trim((string) ($payload['target_hours_mode'] ?? 'month'));
         $targetHoursWeek = trim((string) ($payload['target_hours_week'] ?? ''));
@@ -1490,6 +1498,7 @@ HTML;
             'email' => (string) ($payload['email'] ?? ''),
             'phone' => (string) ($payload['phone'] ?? ''),
             'employment_status' => (string) ($payload['employment_status'] ?? 'active'),
+            'employment_start_date' => (string) ($payload['employment_start_date'] ?? ''),
             'target_hours_month' => (string) ($payload['target_hours_month'] ?? ''),
             'target_hours_mode' => (string) ($payload['target_hours_mode'] ?? 'month'),
             'target_hours_week' => (string) ($payload['target_hours_week'] ?? ''),
