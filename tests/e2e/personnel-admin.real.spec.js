@@ -250,6 +250,18 @@ test.describe('Digitale Personalakte im isolierten Testbetrieb', () => {
 
   test('eine falsche Zuordnung archiviert das bisherige Dokument und legt ein neues an', async ({ page }) => {
     const { admin, employee, foreign, type } = fixture();
+    const navigation = [];
+    const responses = [];
+    page.on('request', request => {
+      if (request.isNavigationRequest()) navigation.push({ method: request.method(), path: new URL(request.url()).pathname.replace(/\d+/g, ':id') });
+    });
+    page.on('response', response => {
+      if (response.request().isNavigationRequest()) {
+        responses.push((async () => ({ status: response.status(), method: response.request().method(),
+          path: new URL(response.url()).pathname.replace(/\d+/g, ':id'),
+          notice: (await response.text().catch(() => '')).includes('Die neue Zuordnung wurde angelegt') }))());
+      }
+    });
     await login(page, admin);
     await page.goto(`${routes}/users/${employee.id}`);
     const create = page.locator('#neues-dokument form');
@@ -275,7 +287,7 @@ test.describe('Digitale Personalakte im isolierten Testbetrieb', () => {
       correct.getByRole('button', { name: 'Korrigierte Zuordnung speichern' }).click()
     ]);
     expect(corrected.status(), 'Correction POST must redirect after the atomic archive/create operation').toBe(303);
-    await expect(page.getByText(/Die neue Zuordnung wurde angelegt/)).toBeVisible();
+    await expect(page.getByText(/Die neue Zuordnung wurde angelegt/), JSON.stringify({ navigation, responses: await Promise.all(responses) })).toBeVisible();
     await expect(page).not.toHaveURL(oldDocument);
     await expect(page.getByRole('link', { name: foreign.name, exact: true })).toBeVisible();
     await page.goto(oldDocument);
