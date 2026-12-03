@@ -12,6 +12,8 @@ Der native Betriebsadapter für die Personalakten-BETA verwendet den getrennten 
 - Die Dokumentansicht zeigt Metadaten- und Dateiversionen, Vorgänger, Autor, UTC-Zeitpunkt, Typ, Größe, technische Prüfschritte, Original- und Signaturstatus, Halte- und Archivstatus. Archivierte Unterlagen bleiben im berechtigten Bereich lesbar. Bei aktiviertem Hold blockiert der Fachkern die Archivierung. Freigabe der Sperre, Archivierung und Korrektur erfordern die ausdrückliche Bestätigung im Formular.
 - Fachliche Änderung, dokumentierter Zugriff, Beschäftigungsrevision und Scope-Ereignis haben getrennte Auditabschnitte. Die Ansicht begrenzt das Audit auf die betroffene Akte. Verwandte Dokumente werden ausschließlich bei wirksamem Zugriff auf beide Akten verknüpft. Die Systemadministration mit Delegationsrecht sieht die bereichsbezogenen Zuweisungen. Sonstige berechtigte Personen sehen ihre eigenen Scope-Ereignisse.
 
+Erfolgsmeldungen nach Schreibaktionen werden erst nach dem Commit in der Sitzung abgelegt und an die Dokument-ID des Redirect-Ziels gebunden. Nur der kanonische Dokument-GET verbraucht seine Meldung einmalig. Übersichts-, Mitarbeiter-, Audit- und HEAD-Anfragen lassen sie bestehen. Eine begrenzte Warteschlange mit höchstens zehn Dokumentzielen hält auch getrennte Aktionen aus mehreren Tabs auseinander. Die HTTP-Regressionen schieben gezielt eine Übersichtsanfrage beziehungsweise einen HEAD-Aufruf zwischen Korrektur-POST und Ziel-GET; der Originaleintrag bleibt dabei archiviert und die Meldung wird ausschließlich am Ziel gezeigt.
+
 ### Routen
 
 Alle Routen verwenden den Präfix `/admin/personnel-documents`. Die fachlichen IDs sind technische Referenzen. Namen, Personalnummern, Dateien, Hashes, Schlüssel und CSRF-Token erscheinen nie in Links.

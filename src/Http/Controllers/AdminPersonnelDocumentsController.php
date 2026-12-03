@@ -173,7 +173,7 @@ final class AdminPersonnelDocumentsController
 
     private function document(Request $request, array $params): Response
     {
-        return $this->documentPage($this->integer($params['id']));
+        return $this->documentPage($this->integer($params['id']), consumeNotice: $request->method() === 'GET');
     }
 
     private function correction(Request $request, array $params): Response
@@ -185,7 +185,7 @@ final class AdminPersonnelDocumentsController
         return $this->documentPage($id, ['active_form' => 'correct'], correction: $options);
     }
 
-    private function documentPage(int $id, array $state = [], int $status = 200, ?array $correction = null): Response
+    private function documentPage(int $id, array $state = [], int $status = 200, ?array $correction = null, bool $consumeNotice = false): Response
     {
         $data = $this->queries->document($id);
         $data['evidence'] = $data['evidence_history'];
@@ -193,7 +193,7 @@ final class AdminPersonnelDocumentsController
             $data['correction'] = $correction;
         }
 
-        return Response::html($this->view->document($data, $state + $this->state()), $status);
+        return Response::html($this->view->document($data, $state + $this->state($consumeNotice ? $id : null)), $status);
     }
 
     private function upload(Request $request, array $params): Response
@@ -343,14 +343,24 @@ final class AdminPersonnelDocumentsController
         return $id;
     }
 
-    private function state(): array
+    private function state(?int $noticeDocumentId = null): array
     {
         $ids = [];
         foreach (self::OPERATIONS as $operation) {
             $ids[$operation] = bin2hex(random_bytes(24));
         }
-        $notice = $_SESSION['personnel_documents_notice'] ?? null;
-        unset($_SESSION['personnel_documents_notice']);
+        // Only the canonical GET for the redirected document may consume its notice.
+        // Other tabs, overview/audit reads and HEAD requests share this session.
+        $pending = $_SESSION['personnel_documents_notice'] ?? [];
+        $notice = is_array($pending) && $noticeDocumentId !== null ? ($pending[$noticeDocumentId] ?? null) : null;
+        if ($noticeDocumentId !== null && is_array($pending)) {
+            unset($pending[$noticeDocumentId]);
+            if ($pending === []) {
+                unset($_SESSION['personnel_documents_notice']);
+            } else {
+                $_SESSION['personnel_documents_notice'] = $pending;
+            }
+        }
 
         return [
             'csrf' => $this->csrf->token($this->csrfContext((int) ($this->auth->currentUser()['id'] ?? 0))),
@@ -386,7 +396,11 @@ final class AdminPersonnelDocumentsController
 
     private function redirect(int $id, string $notice): Response
     {
-        $_SESSION['personnel_documents_notice'] = $notice;
+        $pending = $_SESSION['personnel_documents_notice'] ?? [];
+        $pending = is_array($pending) ? $pending : [];
+        unset($pending[$id]);
+        $pending[$id] = $notice;
+        $_SESSION['personnel_documents_notice'] = array_slice($pending, -10, null, true);
 
         return Response::redirect(self::ROOT . '/' . $id, 303);
     }
