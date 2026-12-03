@@ -1104,7 +1104,8 @@ final class AbsencePeriodService
         return $this->connection->fetchOne(
             'SELECT
                 id, employee_number, first_name, last_name,
-                target_hours_month, target_hours_mode, target_hours_week, workdays_mask
+                target_hours_month, target_hours_mode, target_hours_week, workdays_mask,
+                ' . ($this->connection->columnExists('users','employment_start_date') ? 'employment_start_date' : 'NULL') . ' AS employment_start_date
              FROM users
              WHERE id = :id
                AND COALESCE(is_deleted, 0) = 0

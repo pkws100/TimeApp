@@ -80,4 +80,13 @@ final class UserWorkdayPolicyTest extends TestCase
         self::assertFalse($this->policy->isScheduledWorkday(['workdays_mask' => '1,2,3,4,5'], '2026-02-31'));
         self::assertFalse($this->policy->isScheduledWorkday(['workdays_mask' => '1,2,3,4,5'], 'next monday'));
     }
+
+    public function testNoRequiredWorkdayBeforeExplicitEmploymentStart(): void
+    {
+        $user=['employment_start_date'=>'2026-12-01','workdays_mask'=>'1,2,3,4,5'];
+        self::assertFalse($this->policy->isScheduledWorkday($user,'2026-11-30'));
+        self::assertTrue($this->policy->isScheduledWorkday($user,'2026-12-01'));
+        self::assertFalse($this->policy->isScheduledWorkday($user,'2026-12-05'));
+        self::assertTrue($this->policy->isScheduledWorkday(['employment_start_date'=>null],'2026-11-30'));
+    }
 }

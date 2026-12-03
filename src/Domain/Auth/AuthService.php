@@ -240,6 +240,7 @@ final class AuthService
                     users.email,
                     users.password_hash,
                     users.employment_status,
+                    ' . $this->employmentStartSelect() . ' AS employment_start_date,
                     ' . $timeTrackingSelect . ' AS time_tracking_required,
                     ' . $workdaysSelect . ' AS workdays_mask,
                     ' . $appUiSettingsSelect . ' AS app_ui_settings,
@@ -278,6 +279,7 @@ final class AuthService
                 users.email,
                 users.password_hash,
                 users.employment_status,
+                ' . $this->employmentStartSelect() . ' AS employment_start_date,
                 ' . $timeTrackingSelect . ' AS time_tracking_required,
                 ' . $workdaysSelect . ' AS workdays_mask,
                 ' . $appUiSettingsSelect . ' AS app_ui_settings,
@@ -366,5 +368,10 @@ final class AuthService
         }
 
         return 'COALESCE(NULLIF(TRIM(users.workdays_mask), ""), "' . UserWorkdayPolicy::DEFAULT_MASK . '")';
+    }
+
+    private function employmentStartSelect(): string
+    {
+        return $this->connection->columnExists('users','employment_start_date') ? 'users.employment_start_date' : 'NULL';
     }
 }

@@ -6,6 +6,7 @@ namespace App\Domain\Users;
 
 use App\Domain\App\AppUiSettings;
 use App\Domain\Personnel\Compliance\PersonnelPermissionDelegationService;
+use App\Domain\Timesheets\TimesheetWriteGuard;
 use App\Infrastructure\Database\DatabaseConnection;
 use InvalidArgumentException;
 
@@ -210,6 +211,8 @@ final class UserService
     public function update(int $id, array $payload, ?string $csrfToken = null): ?array
     {
         $existing = $this->find($id);
+        $preserveEmploymentStart = !array_key_exists('employment_start_date',$payload);
+        if (!array_key_exists('employment_start_date',$payload)) { $payload['employment_start_date']=$existing['employment_start_date'] ?? null; }
 
         if (!array_key_exists('time_tracking_required', $payload)) {
             if ($existing !== null) {
@@ -240,8 +243,15 @@ final class UserService
                     app_ui_settings = :app_ui_settings' : '';
         [$timeAccountAssignment, $timeAccountBindings] = $this->timeAccountUpdateParts($record);
 
-        return $this->delegation->mutate(function () use ($id, $record, $roleIds, $csrfToken, $timeTrackingAssignment, $appUiSettingsAssignment, $timeAccountAssignment, $timeAccountBindings) {
+        return (new TimesheetWriteGuard($this->connection))->withAccountingWriteLock(fn () => $this->delegation->mutate(function () use ($id, $record, $roleIds, $csrfToken, $timeTrackingAssignment, $appUiSettingsAssignment, $timeAccountAssignment, $timeAccountBindings, $preserveEmploymentStart) {
             $this->delegation->assertUserMutation($id, $roleIds, $csrfToken);
+            $this->connection->fetchOne('SELECT id FROM users WHERE id=:id FOR UPDATE',['id'=>$id]);
+            $fresh=$this->find($id);
+            if ($preserveEmploymentStart) {
+                $record['employment_start_date']=$fresh['employment_start_date'] ?? null;
+                if (array_key_exists('employment_start_date',$timeAccountBindings)) { $timeAccountBindings['employment_start_date']=$record['employment_start_date']; }
+            }
+            $this->assertTimeModelChangeAllowed($id,$fresh,$record);
             $bindings = [
                 'id' => $id,
                 'employee_number' => $record['employee_number'],
@@ -289,7 +299,7 @@ final class UserService
             $this->syncRoles($id, $roleIds);
 
             return $this->find($id);
-        });
+        }));
     }
 
     public function archive(int $id, ?int $deletedByUserId = null, ?string $csrfToken = null): bool
@@ -336,6 +346,7 @@ final class UserService
             'phone' => $this->nullableString($payload['phone'] ?? null),
             'password' => $password === '' ? null : $password,
             'employment_status' => trim((string) ($payload['employment_status'] ?? 'active')),
+            'employment_start_date' => $this->normalizeEmploymentStart($payload['employment_start_date'] ?? null),
             'emergency_contact_name' => $this->nullableString($payload['emergency_contact_name'] ?? null),
             'emergency_contact_phone' => $this->nullableString($payload['emergency_contact_phone'] ?? null),
             'target_hours_month' => (float) ($payload['target_hours_month'] ?? 0),
@@ -362,6 +373,17 @@ final class UserService
         $value = strtolower(trim((string) $value));
 
         return in_array($value, ['1', 'true', 'yes', 'on'], true);
+    }
+
+    private function normalizeEmploymentStart(mixed $value): ?string
+    {
+        $value=trim((string)($value ?? ''));
+        if ($value === '') { return null; }
+        $date=\DateTimeImmutable::createFromFormat('!Y-m-d',$value);
+        if (!$date || $date->format('Y-m-d') !== $value || $value < '1900-01-01') {
+            throw new InvalidArgumentException('Bitte ein gueltiges Eintrittsdatum ab 1900 angeben.');
+        }
+        return $value;
     }
 
     private function timeTrackingSelect(string $table = ''): string
@@ -417,6 +439,7 @@ final class UserService
         $prefix = $table === '' ? '' : $table . '.';
 
         return implode(', ', [
+            $this->connection->columnExists('users','employment_start_date') ? $prefix.'employment_start_date' : 'NULL AS employment_start_date',
             $this->connection->columnExists('users', 'target_hours_mode')
                 ? 'COALESCE(' . $prefix . 'target_hours_mode, "month") AS target_hours_mode'
                 : '"month" AS target_hours_mode',
@@ -473,7 +496,7 @@ final class UserService
     private function timeAccountColumns(): array
     {
         return array_values(array_filter(
-            ['target_hours_mode', 'target_hours_week', 'workdays_mask', 'vacation_days_year', 'vacation_carryover_days'],
+            ['target_hours_mode', 'target_hours_week', 'workdays_mask', 'vacation_days_year', 'vacation_carryover_days', 'employment_start_date'],
             fn (string $column): bool => $this->connection->columnExists('users', $column)
         ));
     }
@@ -551,6 +574,13 @@ final class UserService
             : true;
         $changed = $targetChanged
             || $this->normalizeWorkdaysMask($existing['workdays_mask'] ?? null) !== $this->normalizeWorkdaysMask($record['workdays_mask'] ?? null);
+
+        $beforeStart=(string)($existing['employment_start_date'] ?? '');
+        $afterStart=(string)($record['employment_start_date'] ?? '');
+        if ($beforeStart !== $afterStart) {
+            $cutover=$this->connection->fetchOne('SELECT effective_from FROM employee_account_cutovers WHERE user_id=:user AND status="final" AND active_final_user_id=:active_user LIMIT 1', ['user'=>$userId,'active_user'=>$userId]);
+            if ($cutover !== null && max($beforeStart,$afterStart) > $cutover['effective_from']) { $changed=true; }
+        }
 
         if ($changed && $this->hasActiveTimeAccountMovements($userId)) {
             throw new InvalidArgumentException(self::TIME_MODEL_CHANGE_BLOCKED_MESSAGE);

@@ -285,6 +285,7 @@ final class AttendanceService
 
         return $this->connection->fetchAll(
             'SELECT id, employee_number, first_name, last_name, email, created_at,
+                    ' . ($this->connection->columnExists('users','employment_start_date') ? 'employment_start_date' : 'NULL') . ' AS employment_start_date,
                     ' . $timeTrackingSelect . ' AS time_tracking_required,
                     ' . $workdaysSelect . ' AS workdays_mask
              FROM users
@@ -368,6 +369,7 @@ final class AttendanceService
 
     private function userExistedOnDate(array $user, string $date): bool
     {
+        if (!empty($user['employment_start_date'])) { return $date >= $user['employment_start_date']; }
         $createdAt = trim((string) ($user['created_at'] ?? ''));
 
         if ($createdAt === '') {

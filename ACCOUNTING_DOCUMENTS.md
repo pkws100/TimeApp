@@ -4,6 +4,32 @@ Unter `/admin/accounting` ergänzen Monatsabrechnungen und Mitarbeiterdokumente 
 
 Eine Monatsübersicht ohne Mitarbeiter- oder Projektfilter schließt auch aktive zeiterfassungspflichtige Mitarbeiter ohne Buchungen ein. Ein ausdrücklich ausgewählter Mitarbeiter erhält seine Kontenübersicht ebenfalls ohne Buchungen.
 
+## Mitarbeiterübersicht in Excel
+
+Das Blatt `Mitarbeiteruebersicht` enthält Personalnummer, Nachname, Vorname,
+Soll- und Ist-Stunden, Feiertage, Krankheit, bezahlten Urlaub und die Anzahl
+einbezogener Buchungen aller Typen bis zum Standdatum. Stunden sind numerische
+Dezimalstunden, Abwesenheiten werden in Tagen ausgewiesen. Personalnummern
+bleiben Text, auch bei führenden Nullen.
+
+Soll ist das effektive Vertragssoll nach Feiertagen und Betriebsschließungen.
+Ist ist die Netto-Arbeitszeit nach gespeicherten Pausen, einschließlich
+Modellabzug, ohne Abwesenheitsgutschriften und nicht nur die Kern-Innenzeit.
+Bei offenen oder überlappenden Arbeitsbuchungen bleibt Ist leer. Feiertage
+zählen nur auf individuellen Solltagen. Die getrennte Kernzeitaufteilung und
+ihre offenen Freigaben bleiben im Blatt `Fensterzeiten` sichtbar.
+
+Die Übersicht wird mit neuen Abschlüssen gespeichert. Historische Abschlüsse
+ohne diese Nachweise erhalten keine aus heutigen Daten ergänzte Übersicht.
+Projektdateien enthalten sie aus Datenschutzgründen nicht.
+
+Ein optionales Eintrittsdatum in der Benutzerverwaltung begrenzt Sollstunden
+und abgeleitetes Fehlen. Vor Eintritt bleiben vorhandene Buchungen sichtbar,
+es entstehen aber keine Sollstunden, Feiertagsreduktionen oder fehlenden Tage.
+Bei Monatssoll wird nur der anteilige Zeitraum ab Eintritt angesetzt. Ein
+leeres Eintrittsdatum bewahrt das bisherige Verhalten. Änderungen, die eine
+aktive Zeitkontogeneration rückwirkend verändern würden, bleiben geschützt.
+
 ## Urlaub und Krankheit
 
 - **Urlaub im Zeitraum** zählt bezahlte Urlaubstage im gewählten Abrechnungszeitraum bis zum Standdatum. Unbezahlter Urlaub wird separat ausgewiesen und verbraucht keinen Erholungsurlaub.

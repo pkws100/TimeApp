@@ -102,7 +102,7 @@ final class AccountingDocumentExportServiceTest extends TestCase
         $package['employee_summaries'][0]['core_time_periods'][0]['template_name'] = '=CMD()';
         $book = $this->readWorkbook($this->service()->export($package, 'xlsx')['content']);
         try {
-            self::assertSame(['Uebersicht', 'Buchungen', 'Mitarbeiter', 'Projekte', 'Typen', 'Abwesenheiten', 'Urlaubskonten', 'Kernarbeitszeit', 'Fensterzeiten'], $book->getSheetNames());
+            self::assertSame(['Uebersicht', 'Mitarbeiteruebersicht', 'Buchungen', 'Mitarbeiter', 'Projekte', 'Typen', 'Abwesenheiten', 'Urlaubskonten', 'Kernarbeitszeit', 'Fensterzeiten'], $book->getSheetNames());
             self::assertSame("'=HYPERLINK(\"https://example.invalid\")", $book->getSheetByName('Urlaubskonten')->getCell('A2')->getValue());
             self::assertSame("'=CMD()", $book->getSheetByName('Kernarbeitszeit')->getCell('D2')->getValue());
             self::assertSame('s', $book->getSheetByName('Kernarbeitszeit')->getCell('D2')->getDataType());
@@ -119,6 +119,38 @@ final class AccountingDocumentExportServiceTest extends TestCase
         } finally {
             $book->disconnectWorksheets();
         }
+    }
+
+    public function testEmployeeOverviewHasTypedHoursSeparateNamesAndNoInventedLegacyValues(): void
+    {
+        $package=$this->personnelPackage();
+        $package['employee_summaries'][0]['employee_number']='00123';
+        $package['employee_summaries'][0]['employee_last_name']='=CMD()';
+        $package['employee_summaries'][1]['work_net_minutes']=null;
+        $package['employee_summaries'][1]['employee_number']='1E4';
+        $book=$this->readWorkbook($this->service()->export($package,'xlsx')['content']);
+        try {
+            $sheet=$book->getSheetByName('Mitarbeiteruebersicht');
+            self::assertSame(['Personalnummer','Name','Vorname','Soll Stunden','Ist Stunden','Feiertage (Tage)','Krankheit (Tage)','Urlaub (Tage)','Anzahl Buchungen'],$sheet->rangeToArray('A1:I1')[0]);
+            self::assertSame('00123',$sheet->getCell('A2')->getValue());
+            self::assertSame('s',$sheet->getCell('A2')->getDataType());
+            self::assertSame('1E4',$sheet->getCell('A3')->getValue());
+            self::assertSame('s',$sheet->getCell('A3')->getDataType());
+            self::assertSame("'=CMD()",$sheet->getCell('B2')->getValue());
+            self::assertSame('Nina',$sheet->getCell('C2')->getValue());
+            self::assertEquals(160,$sheet->getCell('D2')->getValue());
+            self::assertEquals(8,$sheet->getCell('E2')->getValue());
+            self::assertSame('0.00',$sheet->getStyle('D2')->getNumberFormat()->getFormatCode());
+            self::assertSame(2,$sheet->getCell('F2')->getValue());
+            self::assertSame(1.5,$sheet->getCell('H2')->getValue());
+            self::assertSame(1,$sheet->getCell('I2')->getValue());
+            self::assertNull($sheet->getCell('E3')->getValue());
+            self::assertSame('A1:I3',$sheet->getAutoFilter()->getRange());
+        } finally { $book->disconnectWorksheets(); }
+        foreach ($package['employee_summaries'] as &$row) { unset($row['employee_overview_version']); } unset($row);
+        $legacy=$this->readWorkbook($this->service()->export($package,'xlsx')['content']);
+        try { self::assertNull($legacy->getSheetByName('Mitarbeiteruebersicht')); }
+        finally { $legacy->disconnectWorksheets(); }
     }
 
     public function testRealZipKeepsEmployeeAccountsPrivateAndIncludesReadablePdfAndProjectPolicy(): void
@@ -160,6 +192,7 @@ final class AccountingDocumentExportServiceTest extends TestCase
                         self::assertNull($book->getSheetByName('Urlaubskonten'));
                         self::assertNull($book->getSheetByName('Abwesenheiten'));
                         self::assertNull($book->getSheetByName('Fensterzeiten'));
+                        self::assertNull($book->getSheetByName('Mitarbeiteruebersicht'));
                         self::assertNotNull($book->getSheetByName('Kernarbeitszeit'));
                     } finally {
                         $book->disconnectWorksheets();
@@ -337,6 +370,8 @@ final class AccountingDocumentExportServiceTest extends TestCase
         $package['items'][1] = array_replace($package['items'][0], ['user_id' => 8, 'employee_number' => 'M-8', 'employee_name' => 'Timo Wald']);
         $summary = [
             'user_id' => 7, 'employee_number' => 'M-7', 'employee_name' => 'Nina Feld', 'leave_year' => 2026,
+            'employee_overview_version'=>1, 'employee_last_name'=>'Feld', 'employee_first_name'=>'Nina',
+            'work_net_minutes'=>480, 'work_net_complete'=>true, 'booking_count'=>1, 'public_holiday_days'=>2,
             'period_start' => '2026-05-01', 'period_end' => '2026-05-31', 'as_of_date' => '2026-05-31',
             'vacation_taken_days' => 1.5, 'vacation_unpaid_days' => 0, 'sick_days' => 2,
             'credited_absence_minutes' => 1680, 'vacation_entitlement_days' => 30, 'vacation_total_days' => 35,
@@ -348,6 +383,7 @@ final class AccountingDocumentExportServiceTest extends TestCase
         ];
         $package['employee_summaries'] = [$summary, array_replace($summary, [
             'user_id' => 8, 'employee_number' => 'M-8', 'employee_name' => 'Timo Wald',
+            'employee_last_name'=>'Wald', 'employee_first_name'=>'Timo',
             'vacation_remaining_days' => null, 'vacation_booked_remaining_days' => null,
             'vacation_is_provisional' => true, 'inside_window_minutes' => null, 'outside_window_minutes' => null,
         ])];

@@ -35,6 +35,12 @@ final class AccountingDocumentSummaryDatabaseTest extends MariaDbTestCase
         self::assertSame(960, $summary['credited_absence_minutes']);
         self::assertSame(20, $summary['required_days']);
         self::assertSame(9600, $summary['target_minutes']);
+        self::assertSame(1, $summary['employee_overview_version']);
+        self::assertSame(60, $summary['work_net_minutes']);
+        self::assertTrue($summary['work_net_complete']);
+        self::assertSame(6, $summary['booking_count']);
+        self::assertSame(2, $summary['public_holiday_days']);
+        self::assertSame($this->connection()->fetchColumn('SELECT last_name FROM users WHERE id=:id', ['id'=>$userId]), $summary['employee_last_name']);
         self::assertSame(2.0, $summary['vacation_taken_year_days']);
         self::assertSame(1.0, $summary['vacation_future_days']);
         self::assertSame(28.0, $summary['vacation_remaining_days']);
@@ -134,6 +140,8 @@ final class AccountingDocumentSummaryDatabaseTest extends MariaDbTestCase
         self::assertArrayNotHasKey($voluntaryId, $byUser);
         self::assertSame(0, $byUser[$missingId]['vacation_taken_days']);
         self::assertSame(0, $byUser[$missingId]['sick_days']);
+        self::assertSame(0, $byUser[$missingId]['work_net_minutes']);
+        self::assertSame(0, $byUser[$missingId]['booking_count']);
         self::assertSame([], $byUser[$missingId]['core_time_periods']);
         self::assertNull($byUser[$missingId]['inside_window_minutes']);
         self::assertNull($byUser[$missingId]['outside_window_minutes']);
@@ -162,6 +170,26 @@ final class AccountingDocumentSummaryDatabaseTest extends MariaDbTestCase
         self::assertSame(2.0, $summary['vacation_taken_year_days']);
         self::assertSame(23.0, $summary['vacation_remaining_days']);
         self::assertSame('2025-07-01', $summary['vacation_consumption_from_date']);
+    }
+
+    public function testEmployeeOverviewNeverPresentsOpenOrExcludedOverlappingWorkAsComplete(): void
+    {
+        [$userId, $projectId, $accounts, , $policies] = $this->fixture();
+        $closures = $this->closures($accounts, $policies);
+        $this->connection()->execute('INSERT INTO timesheets (user_id,project_id,work_date,start_time,end_time,gross_minutes,break_minutes,net_minutes,entry_type,source)
+            VALUES (:user,:project,"2025-05-09","08:00",NULL,0,0,0,"work","admin")', ['user'=>$userId,'project'=>$projectId]);
+        $summary = $closures->previewPackage(['period'=>'2025-05','user_id'=>$userId])['employee_summaries'][0];
+        self::assertNull($summary['work_net_minutes']);
+        self::assertFalse($summary['work_net_complete']);
+        self::assertSame(7, $summary['booking_count']);
+        $this->connection()->execute('UPDATE timesheets SET end_time="09:00",gross_minutes=60,net_minutes=60 WHERE user_id=:user AND work_date="2025-05-09"', ['user'=>$userId]);
+        $this->connection()->execute('INSERT INTO timesheets (user_id,project_id,work_date,start_time,end_time,gross_minutes,break_minutes,net_minutes,entry_type,source)
+            VALUES (:user,:project,"2025-05-08","08:30","09:30",60,0,60,"work","admin")', ['user'=>$userId,'project'=>$projectId]);
+        $summary = $closures->previewPackage(['period'=>'2025-05','user_id'=>$userId])['employee_summaries'][0];
+        self::assertNull($summary['work_net_minutes']);
+        self::assertFalse($summary['work_net_complete']);
+        // Two overlapping rows are deliberately absent from the exported items.
+        self::assertSame(6, $summary['booking_count']);
     }
 
     private function fixture(): array

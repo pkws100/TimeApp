@@ -462,6 +462,7 @@ final class AdminCalendarService
                     : '"' . UserWorkdayPolicy::DEFAULT_MASK . '"';
                 $this->activeUsers = $this->connection->fetchAll(
                     'SELECT id, employee_number, first_name, last_name, email, created_at,
+                            ' . ($this->connection->columnExists('users','employment_start_date') ? 'employment_start_date' : 'NULL') . ' AS employment_start_date,
                             ' . $timeTrackingSelect . ' AS time_tracking_required,
                             ' . $workdaysSelect . ' AS workdays_mask
                      FROM users
@@ -484,6 +485,8 @@ final class AdminCalendarService
                 if ((int) ($row['time_tracking_required'] ?? 1) !== 1) {
                     return false;
                 }
+
+                if (!empty($row['employment_start_date'])) { return $dayEnd->format('Y-m-d') >= $row['employment_start_date']; }
 
                 $createdAt = trim((string) ($row['created_at'] ?? ''));
 

@@ -157,6 +157,7 @@ final class PushReminderService
 
         return $this->connection->fetchAll(
             'SELECT DISTINCT users.id, users.first_name, users.last_name, users.email,
+                    ' . ($this->connection->columnExists('users','employment_start_date') ? 'users.employment_start_date' : 'NULL') . ' AS employment_start_date,
                     ' . $workdaysSelect . ' AS workdays_mask
              FROM users
              INNER JOIN user_roles ON user_roles.user_id = users.id

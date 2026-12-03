@@ -117,7 +117,10 @@ final class DailyTargetService
 
         foreach ($this->dateRange($monthStart, $monthEnd) as $date) {
             $dateString = $date->format('Y-m-d');
-            $isWorkday = in_array($dateString, $workDates, true);
+            // Distribute a monthly contract across the full month first; an
+            // entrant must not inherit the entire month on their remaining days.
+            $startDate=(string)($user['employment_start_date'] ?? '');
+            $isWorkday = in_array($dateString, $workDates, true) && ($startDate === '' || $dateString >= $startDate);
             $contractMinutes = $isWorkday ? (int) ($contractByDate[$dateString] ?? 0) : 0;
             $policy = $this->calendarPolicyService->dayPolicy($dateString);
             $isHoliday = (bool) ($policy['is_public_holiday'] ?? false);
@@ -146,6 +149,7 @@ final class DailyTargetService
             (string) ($user['target_hours_week'] ?? ''),
             (string) ($user['target_hours_month'] ?? ''),
             (string) ($user['workdays_mask'] ?? '1,2,3,4,5'),
+            (string) ($user['employment_start_date'] ?? ''),
             $monthStart->format('Y-m'),
         ]);
     }
