@@ -101,6 +101,8 @@ final class AccountingEmployeeSummaryService
                     'required_days' => count(array_filter($days, static fn (array $day): bool => (int) $day['effective_minutes'] > 0)),
                     'core_time_periods' => $this->policies->configuredPeriods($userId, $from, $to),
                     'inside_window_minutes' => $inside, 'outside_window_minutes' => $outside,
+                    'window_calculation_status' => $window['calculation_status'] ?? 'no_policy',
+                    'modelled_break_minutes' => array_sum(array_map(static fn (array $row): int => (int) ($row['calculation']['modelled_break_minutes'] ?? 0), $window['rows'] ?? [])),
                     'window_is_provisional' => true,
                 ];
             }

@@ -16,7 +16,7 @@ final class WorkTimeWindowCalculator
      * Unknown placement of duration-only breaks is deliberately not distributed over a window.
      * Calendar windows override the weekly template on their local start date.
      */
-    public function calculate(array $workIntervals, array $breakIntervals, array $policy, string $workDate, array $decisions = [], ?int $recordedBreakMinutes = null, array $calendarWindows = []): array
+    public function calculate(array $workIntervals, array $breakIntervals, array $policy, string $workDate, array $decisions = [], ?int $recordedBreakMinutes = null, array $calendarWindows = [], int $modelledBreakMinutes = 0): array
     {
         $zone = new DateTimeZone((string) ($policy['timezone'] ?? 'Europe/Berlin'));
         $work = $this->intervals($workIntervals, $zone);
@@ -25,8 +25,11 @@ final class WorkTimeWindowCalculator
         $documentedBreakSeconds = $this->seconds($this->intersect($work, $breaks));
         $effective = $this->subtract($work, $breaks);
         $documentedMinutes = (int) floor($documentedBreakSeconds / 60);
-        $unknownBreak = max(0, ($recordedBreakMinutes ?? $documentedMinutes) - $documentedMinutes);
-        $actual = max(0, (int) floor($this->seconds($effective) / 60) - $unknownBreak);
+        if ($modelledBreakMinutes < 0 || $modelledBreakMinutes > max(0, ($recordedBreakMinutes ?? 0) - $documentedMinutes)) {
+            throw new InvalidArgumentException('Der Modellabzug passt nicht zur gespeicherten Pausensumme.');
+        }
+        $unknownBreak = max(0, ($recordedBreakMinutes ?? $documentedMinutes) - $documentedMinutes - $modelledBreakMinutes);
+        $actual = max(0, (int) floor($this->seconds($effective) / 60) - $unknownBreak - $modelledBreakMinutes);
         $windows = $this->windows($policy, $workDate, $work, $zone, $calendarWindows);
         $inside = $this->intersect($effective, $windows);
         $outside = $this->subtract($effective, $windows);
@@ -57,6 +60,10 @@ final class WorkTimeWindowCalculator
             || $this->seconds($this->intersect($rejected, $disputed)) > 0;
         $pending = $this->subtract($outside, $this->merge(array_merge($approved, $rejected, $disputed)));
         $insideMinutes = (int) floor($this->seconds($inside) / 60);
+        if ($modelledBreakMinutes > $insideMinutes) {
+            throw new InvalidArgumentException('Die Innenzeit reicht fuer den Modellabzug nicht aus. Eine Verteilung auf Aussenzeiten muss gesondert geklaert werden.');
+        }
+        $insideMinutes -= $modelledBreakMinutes;
         $pendingMinutes = (int) floor($this->seconds($pending) / 60);
         $approvedMinutes = (int) floor($this->seconds($approved) / 60);
         $disputedMinutes = (int) floor($this->seconds($disputed) / 60);
@@ -65,6 +72,7 @@ final class WorkTimeWindowCalculator
             'actual_work_minutes' => $actual,
             'documented_work_minutes' => (int) floor($this->seconds($effective) / 60),
             'documented_break_minutes' => $documentedMinutes,
+            ...($modelledBreakMinutes === 0 ? [] : ['modelled_break_minutes' => $modelledBreakMinutes, 'calculation_basis' => 'pause_model', 'pause_timing_unverified' => true]),
             'unplaced_break_minutes' => $unknownBreak,
             'inside_window_minutes' => $unknownBreak > 0 ? null : $insideMinutes,
             'outside_before_minutes' => $unknownBreak > 0 ? null : $before,

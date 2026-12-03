@@ -372,6 +372,7 @@ final class AppTimesheetSyncService
         $calculated = $pausePolicy !== null && $startTime !== null
             ? $this->calculator->calculateDocumented($workDate, $startTime, $endTime, $existingBreaks)
             : $this->calculatedValues($workDate, $startTime, $endTime, $manualBreakMinutes);
+        $calculated = $this->preserveModelDeduction($calculated, $entry, $pausePolicy);
         if ($entry !== null) {
             (new TimesheetPauseEvidenceGuard($this->connection))->assertChangeAllowed((int) $entry['id'], [
                 'user_id' => $userId, 'work_date' => $workDate, 'start_time' => $startTime, 'end_time' => $endTime,
@@ -420,7 +421,9 @@ final class AppTimesheetSyncService
         $recalculated = $pausePolicy !== null && $startTime !== null
             ? $this->calculator->calculateDocumented($workDate, $startTime, $endTime, $breaks)
             : $this->calculatedValues($workDate, $startTime, $endTime, $effectiveBreakMinutes);
+        $recalculated = $this->preserveModelDeduction($recalculated, $entry, $pausePolicy);
         $this->refreshTimesheetDurations($timesheetId, $projectId, $startTime, $endTime, $note, $source, $recalculated);
+        $this->pauses?->recalculateAutomaticDay($userId, $workDate, $userId);
         $geoStored = $this->storeGeoRecord($timesheetId, $userId, $workDate, $payload);
         $timesheet = $this->findTimesheetById($timesheetId);
         $breaks = $this->findBreaksForTimesheet($timesheetId);
@@ -909,6 +912,7 @@ final class AppTimesheetSyncService
                 timesheets.gross_minutes,
                 timesheets.break_minutes,
                 timesheets.net_minutes,
+                ' . ($this->connection->columnExists('timesheets', 'modelled_break_minutes') ? 'timesheets.modelled_break_minutes' : '0 AS modelled_break_minutes') . ',
                 timesheets.source,
                 timesheets.note,
                 projects.name AS project_name,
@@ -941,6 +945,7 @@ final class AppTimesheetSyncService
             'gross_minutes' => (int) ($row['gross_minutes'] ?? 0),
             'break_minutes' => (int) ($row['break_minutes'] ?? 0),
             'net_minutes' => (int) ($row['net_minutes'] ?? 0),
+            'modelled_break_minutes' => (int) ($row['modelled_break_minutes'] ?? 0),
             'source' => (string) ($row['source'] ?? 'app'),
             'note' => $row['note'] ?? null,
         ];
@@ -1034,6 +1039,16 @@ final class AppTimesheetSyncService
         }
 
         return $this->calculator->calculate($workDate, $startTime, $endTime, $manualBreakMinutes, 'work');
+    }
+
+    private function preserveModelDeduction(array $values, ?array $entry, ?array $policy): array
+    {
+        if (($policy['capture_mode'] ?? '') === 'automatic') {
+            $modelled = min($values['net_minutes'], (int) ($entry['modelled_break_minutes'] ?? 0));
+            $values['break_minutes'] += $modelled;
+            $values['net_minutes'] -= $modelled;
+        }
+        return $values;
     }
 
     private function assertAccountingWriteAllowed(?array $entry, int $userId, ?int $projectId, string $workDate): void

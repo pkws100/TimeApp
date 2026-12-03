@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace App\Domain\Timesheets;
 
 use App\Domain\WorkTime\WorkTimeLocalTime;
+use App\Domain\WorkTime\WorkTimePolicyService;
+use App\Domain\WorkTime\WorkTimePreviewService;
+use App\Domain\WorkTime\WorkTimeWindowCalculator;
 use App\Infrastructure\Database\DatabaseConnection;
 use DateTimeImmutable;
 use DateTimeZone;
@@ -53,6 +56,80 @@ final class TimesheetPauseService
         $this->connection->execute('INSERT INTO timesheet_pause_policy_snapshots (timesheet_id, policy_json) VALUES (:id, :policy)', [
             'id' => $timesheetId, 'policy' => json_encode($policy, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
         ]);
+    }
+
+    /** Called by every booking writer, inside its accounting lock and transaction. */
+    public function recalculateAutomaticDay(int $userId, string $date, int $actorId): void
+    {
+        if (!$this->available()) { return; }
+        $entries = $this->connection->fetchAll('SELECT t.*, p.policy_json FROM timesheets t
+            LEFT JOIN timesheet_pause_policy_snapshots p ON p.timesheet_id = t.id
+            WHERE t.user_id = :user AND t.work_date = :day AND t.entry_type = "work" AND t.is_deleted = 0
+            ORDER BY t.start_time, t.id FOR UPDATE', ['user' => $userId, 'day' => $date]);
+        $policy = null;
+        foreach ($entries as $entry) {
+            $snapshot = $entry['policy_json'] === null ? null : json_decode($entry['policy_json'], true, flags: JSON_THROW_ON_ERROR);
+            if (($snapshot['capture_mode'] ?? '') === 'automatic') { $policy ??= $snapshot; }
+        }
+        if ($policy === null) { return; }
+        if (!$this->connection->pdo()->inTransaction()
+            || (int) $this->connection->fetchColumn('SELECT IS_USED_LOCK("accounting-timesheet-write") = CONNECTION_ID()') !== 1) {
+            throw new \LogicException('Automatic pause calculation requires the accounting lock and transaction.');
+        }
+        if (!$this->connection->columnExists('timesheets', 'modelled_break_minutes')) {
+            throw new InvalidArgumentException('Bitte zuerst die Migration fuer automatische Modellpausen ausfuehren.');
+        }
+        $breaks = $this->groupedBreaks(array_column($entries, 'id'));
+        $windows = new WorkTimePolicyService($this->connection, true);
+        foreach ($entries as &$entry) {
+            $snapshot = $entry['policy_json'] === null ? [] : json_decode($entry['policy_json'], true, flags: JSON_THROW_ON_ERROR);
+            if (($snapshot['capture_mode'] ?? '') !== 'automatic' || ($snapshot['version_id'] ?? null) !== ($policy['version_id'] ?? null)) {
+                throw new InvalidArgumentException('Gemischte Pausenmodelle am selben Arbeitstag muessen zuerst geklaert werden.');
+            }
+            $entry['breaks'] = $breaks[$entry['id']] ?? [];
+            if (!empty($entry['end_time'])) {
+                $this->validateEvidence($entry, $entry['breaks']);
+                $window = $windows->assignedPolicyFor($userId, $date);
+                if ($window !== null && $entry['end_time'] !== $entry['start_time']) {
+                    $calendarWindows = (new WorkTimePreviewService($this->connection, $windows))->windowOverrides(
+                        $entry, $window, fn (string $day): ?array => $windows->assignedPolicyFor($userId, $day)
+                    );
+                    $endDate = $entry['end_time'] < $entry['start_time'] ? (new DateTimeImmutable($date))->modify('+1 day')->format('Y-m-d') : $date;
+                    $intervals = array_values(array_filter($entry['breaks'], static fn (array $b): bool => !empty($b['break_started_at']) && !empty($b['break_ended_at'])));
+                    $calculation = (new WorkTimeWindowCalculator())->calculate(
+                        [['start' => $date . ' ' . $entry['start_time'], 'end' => $endDate . ' ' . $entry['end_time']]],
+                        array_map(static fn (array $b): array => ['start' => $b['break_started_at'], 'end' => $b['break_ended_at']], $intervals), $window, $date, [], null, $calendarWindows
+                    );
+                    $entry['model_inside_capacity'] = $calculation['inside_window_minutes'] ?? 0;
+                }
+            }
+        }
+        unset($entry);
+        $values = (new AutomaticPauseCalculator())->allocate($entries, $policy);
+        $guard = new TimesheetWriteGuard($this->connection);
+        $changes = [];
+        foreach ($entries as $entry) {
+            $id = (int) $entry['id'];
+            if (!isset($values[$id])) { continue; }
+            $next = $values[$id];
+            $changed = false;
+            foreach ($next as $field => $value) { $changed = $changed || (int) ($entry[$field] ?? 0) !== $value; }
+            if (!$changed) { continue; }
+            $guard->assertAccountingPeriodOpen($userId, $entry['project_id'] === null ? null : (int) $entry['project_id'], $date);
+            if ($this->connection->tableExists('timesheet_customer_signatures') && $this->connection->fetchOne(
+                'SELECT id FROM timesheet_customer_signatures WHERE timesheet_id = :id AND archived_at IS NULL LIMIT 1', ['id' => $id]
+            )) { throw new InvalidArgumentException('Eine bestaetigte Tagesbuchung verhindert die Umverteilung des Modellabzugs. Bitte im Admin klaeren.'); }
+            (new TimesheetPauseEvidenceGuard($this->connection))->assertChangeAllowed($id, $next);
+            $changes[] = [$entry, $next];
+        }
+        foreach ($changes as [$before, $next]) {
+            $id = (int) $before['id'];
+            $this->connection->execute('UPDATE timesheets SET gross_minutes = :gross_minutes, break_minutes = :break_minutes,
+                net_minutes = :net_minutes, modelled_break_minutes = :modelled_break_minutes, updated_at = NOW() WHERE id = :id', $next + ['id' => $id]);
+            unset($before['policy_json'], $before['breaks'], $before['model_inside_capacity']);
+            (new TimesheetAuditService($this->connection))->log($id, 'automatic_pause_recalculated', $actorId,
+                'Automatischer Modellabzug; keine gestempelte Pause. Regelversion ' . ($policy['version_id'] ?? '?'), $before, array_replace($before, $next));
+        }
     }
 
     public function breaks(int $timesheetId): array
@@ -157,7 +234,7 @@ final class TimesheetPauseService
                 }
             }
             $policy = $snapshots[$id] ?? null;
-            $legacy = max(0, (int) $entry['break_minutes'] - $this->workday->completedBreakMinutes($evidence));
+            $legacy = max(0, (int) $entry['break_minutes'] - (int) ($entry['modelled_break_minutes'] ?? 0) - $this->workday->completedBreakMinutes($evidence));
             $entry['breaks'] = $evidence;
             $entry['legacy_deduction_minutes'] = $legacy;
             $minutes = $this->calculator->assess([$entry], $policy ?? [])['actual_work_minutes'];
@@ -196,7 +273,8 @@ final class TimesheetPauseService
         if ($from > $to || !$this->available()) {
             return [];
         }
-        $entries = $this->connection->fetchAll('SELECT id, work_date, start_time, end_time, break_minutes FROM timesheets
+        $modelColumn = $this->connection->columnExists('timesheets', 'modelled_break_minutes') ? 'modelled_break_minutes' : '0 AS modelled_break_minutes';
+        $entries = $this->connection->fetchAll('SELECT id, work_date, start_time, end_time, break_minutes, ' . $modelColumn . ' FROM timesheets
             WHERE user_id = :id AND work_date BETWEEN :from_date AND :to_date AND entry_type = "work" AND is_deleted = 0
             ORDER BY work_date, start_time, id', ['id' => $userId,
             'from_date' => (new DateTimeImmutable($from))->modify('-1 day')->format('Y-m-d'),
@@ -271,6 +349,10 @@ final class TimesheetPauseService
             'missing_break_minutes', 'unplaced_break_minutes', 'legacy_deduction_minutes'] as $field) {
             $day[$field] = $previous[$field] + $current[$field];
         }
+        if (isset($previous['modelled_break_minutes']) || isset($current['modelled_break_minutes'])) {
+            $day['modelled_break_minutes'] = ($previous['modelled_break_minutes'] ?? 0) + ($current['modelled_break_minutes'] ?? 0);
+            $day['pause_timing_unverified'] = !empty($previous['pause_timing_unverified']) || !empty($current['pause_timing_unverified']);
+        }
         $day['actual_work_minutes'] = isset($previous['actual_work_minutes'], $current['actual_work_minutes'])
             ? $previous['actual_work_minutes'] + $current['actual_work_minutes'] : null;
         $day['longest_uninterrupted_work_minutes'] = isset($previous['longest_uninterrupted_work_minutes'], $current['longest_uninterrupted_work_minutes'])
@@ -289,6 +371,10 @@ final class TimesheetPauseService
         if ($previous === null) {
             return $current;
         }
+        if (!empty($previous['mixed_capture_modes']) || (($previous['capture_mode'] ?? '') !== ($current['capture_mode'] ?? '')
+            && in_array('automatic', [$previous['capture_mode'] ?? '', $current['capture_mode'] ?? ''], true))) {
+            $current['mixed_capture_modes'] = true;
+        }
         foreach (['minimum_over_six_minutes', 'minimum_over_nine_minutes', 'additional_minutes'] as $field) {
             $current[$field] = max((int) ($previous[$field] ?? 0), (int) ($current[$field] ?? 0));
         }
@@ -297,7 +383,7 @@ final class TimesheetPauseService
 
     private function assessment(array $entries, ?array $policy): array
     {
-        return [
+        $result = [
             ...$this->calculator->assess($entries, $policy ?? []),
             'legacy' => $policy === null,
             'capture_mode' => $policy['capture_mode'] ?? 'manual',
@@ -306,6 +392,12 @@ final class TimesheetPauseService
             'template_name' => $policy['template_name'] ?? null,
             'planned_windows' => $policy['planned_windows'] ?? [],
         ];
+        if (!empty($policy['mixed_capture_modes'])) {
+            $result['actual_work_minutes'] = null;
+            $result['calculation_status'] = 'needs_clarification';
+            $result['notice'] = 'Gemischte automatische und dokumentierte Pausenmodelle in einer zusammenhaengenden Arbeitsperiode muessen geprueft werden.';
+        }
+        return $result;
     }
 
     public function addDuration(int $timesheetId, int $actor, int $duration, string $source, ?string $note): void

@@ -85,8 +85,12 @@ final class TimesheetService
         }
         $breaks = $minutes > 0 ? [['duration_minutes' => $minutes]] : [];
         $calculated = $this->calculator->calculateDocumented($date, $start, $end, $breaks);
+        if (($policy['capture_mode'] ?? '') === 'automatic') {
+            $calculated = (new AutomaticPauseCalculator())->allocate([['id' => 1, 'work_date' => $date, 'start_time' => $start, 'end_time' => $end, 'breaks' => $breaks]], $policy)[1];
+        }
         $assessment = (new PauseAssessmentCalculator())->assess([[
             'work_date' => $date, 'start_time' => $start, 'end_time' => $end, 'breaks' => $breaks,
+            'modelled_break_minutes' => $calculated['modelled_break_minutes'] ?? 0,
         ]], $policy);
 
         return [

@@ -56,12 +56,13 @@
 
     function description(data) {
         const minutes = (value) => value == null ? 'klärungsbedürftig' : value + ' Min.';
-        const status = { resolved: 'geprüft', needs_clarification: 'klärungsbedürftig', pending: 'vorläufig' };
-        return 'Tatsächliche Arbeit ' + minutes(data.actual_work_minutes)
+        const status = { resolved: 'geprüft', modelled: 'nach Pausenmodell berechnet, Pausenlage nicht nachgewiesen', needs_clarification: 'klärungsbedürftig', pending: 'vorläufig' };
+        return (data.calculation_basis === 'pause_model' ? 'Arbeitszeit nach Pausenmodell ' : 'Tatsächliche Arbeit ') + minutes(data.actual_work_minutes)
             + ' · Dokumentierte Pause ' + minutes(data.documented_break_minutes)
+            + (data.calculation_basis === 'pause_model' ? ' · Automatischer Modellabzug ' + minutes(data.modelled_break_minutes) : '')
             + ' · Anerkannte Ruhepausenabschnitte ' + minutes(data.qualifying_break_minutes)
             + ' · Pflichtpause ' + minutes(data.required_break_minutes)
-            + ' · Fehlende Pause ' + minutes(data.missing_break_minutes)
+            + (data.calculation_basis === 'pause_model' ? ' · Nicht durch Pausenstempel belegt ' : ' · Fehlende Pause ') + minutes(data.missing_break_minutes)
             + ' · Längster Arbeitsabschnitt ' + minutes(data.longest_uninterrupted_work_minutes)
             + ' · ' + (status[data.calculation_status] ?? 'vorläufig');
     }

@@ -34,7 +34,7 @@ final class TimesheetPauseEvidenceGuard
             throw new InvalidArgumentException('Die Buchung mit Pausennachweis wurde nicht gefunden. Bitte neu laden.');
         }
         $changed = $changesBreakIntervals;
-        foreach (['user_id', 'work_date', 'start_time', 'end_time', 'gross_minutes', 'break_minutes', 'net_minutes', 'entry_type', 'source'] as $field) {
+        foreach (['user_id', 'work_date', 'start_time', 'end_time', 'gross_minutes', 'break_minutes', 'net_minutes', 'modelled_break_minutes', 'entry_type', 'source'] as $field) {
             if (!array_key_exists($field, $proposed)) {
                 continue;
             }
@@ -60,7 +60,7 @@ final class TimesheetPauseEvidenceGuard
 
     private function value(string $field, mixed $value): int|string|null
     {
-        if (in_array($field, ['user_id', 'gross_minutes', 'break_minutes', 'net_minutes'], true)) {
+        if (in_array($field, ['user_id', 'gross_minutes', 'break_minutes', 'net_minutes', 'modelled_break_minutes'], true)) {
             return (int) $value;
         }
         if (in_array($field, ['start_time', 'end_time'], true)) {

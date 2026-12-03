@@ -163,7 +163,7 @@ final class WorkTimeReconciliationQueue
 
     private function auditPreview(array $calculation): array
     {
-        return array_intersect_key($calculation, array_flip(['actual_work_minutes', 'inside_window_minutes', 'outside_before_minutes', 'outside_after_minutes', 'outside_gap_minutes', 'outside_pending_minutes', 'outside_approved_minutes', 'outside_rejected_minutes', 'outside_disputed_minutes', 'accountable_work_minutes', 'calculation_status', 'clarification_reason', 'unplaced_break_minutes']));
+        return array_intersect_key($calculation, array_flip(['actual_work_minutes', 'inside_window_minutes', 'outside_before_minutes', 'outside_after_minutes', 'outside_gap_minutes', 'outside_pending_minutes', 'outside_approved_minutes', 'outside_rejected_minutes', 'outside_disputed_minutes', 'accountable_work_minutes', 'calculation_status', 'clarification_reason', 'unplaced_break_minutes', 'modelled_break_minutes', 'calculation_basis', 'pause_timing_unverified']));
     }
 
     private function remaining(): int
