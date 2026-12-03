@@ -250,8 +250,6 @@ test.describe('Digitale Personalakte im isolierten Testbetrieb', () => {
 
   test('eine falsche Zuordnung archiviert das bisherige Dokument und legt ein neues an', async ({ page }) => {
     const { admin, employee, foreign, type } = fixture();
-    const navigation = [];
-    const responses = [];
     const redirectCategory = response => {
       const location = response.headers().location;
       if (!location) return 'none';
@@ -261,14 +259,6 @@ test.describe('Digitale Personalakte im isolierten Testbetrieb', () => {
       if (/^\/admin\/personnel-documents\/\d+$/.test(target.pathname)) return target.search ? 'document_with_query' : 'document';
       return 'other';
     };
-    page.on('request', request => {
-      if (request.isNavigationRequest()) navigation.push({ method: request.method(), path: new URL(request.url()).pathname.replace(/\d+/g, ':id') });
-    });
-    page.on('response', response => {
-      if (response.request().isNavigationRequest()) {
-        responses.push(response);
-      }
-    });
     await login(page, admin);
     await page.goto(`${routes}/users/${employee.id}`);
     const create = page.locator('#neues-dokument form');
@@ -299,6 +289,11 @@ test.describe('Digitale Personalakte im isolierten Testbetrieb', () => {
       expect(new URL(corrected.headers().location, corrected.url()).pathname).not.toBe(new URL(oldDocument).pathname);
       await expect(page.getByText(/Die neue Zuordnung wurde angelegt/)).toBeVisible();
     } catch (failure) {
+      // Read Playwright's bounded request history only after failure. Pre-registering
+      // event subscriptions or reading response bodies must not affect the action.
+      const requests = (await page.requests()).filter(request => request.isNavigationRequest());
+      const navigation = requests.map(request => ({ method: request.method(), path: new URL(request.url()).pathname.replace(/\d+/g, ':id') }));
+      const responses = (await Promise.all(requests.map(request => request.response()))).filter(Boolean);
       const observed = await Promise.all(responses.map(async response => ({
         status: response.status(), method: response.request().method(),
         path: new URL(response.url()).pathname.replace(/\d+/g, ':id'),
