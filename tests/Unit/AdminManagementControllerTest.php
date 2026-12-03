@@ -895,6 +895,7 @@ final class UserEditPdoDouble extends PDO
 
     private bool $inTransaction = false;
     private bool $delegationLock = false;
+    private bool $accountingLock = false;
 
     public function __construct()
     {
@@ -958,6 +959,15 @@ final class UserEditPdoDouble extends PDO
             return [['database' => 'test']];
         }
 
+        if ($normalizedSql === 'SELECT GET_LOCK(:lock_name, 10)') {
+            $this->accountingLock=true;
+            return [['acquired'=>1]];
+        }
+        if ($normalizedSql === 'SELECT RELEASE_LOCK(:lock_name)') {
+            $held=$this->accountingLock;$this->accountingLock=false;
+            return [['released'=>(int)$held]];
+        }
+
         if ($normalizedSql === 'SELECT GET_LOCK(:name, 10)') {
             $this->delegationLock = true;
 
@@ -991,7 +1001,7 @@ final class UserEditPdoDouble extends PDO
             return [['COUNT(*)' => $this->countUsersByEmployeeNumber((string) ($params['employee_number'] ?? ''), $params['exclude_user_id'] ?? null)]];
         }
 
-        if (str_contains($normalizedSql, 'FROM users') && str_contains($normalizedSql, 'WHERE id = :id')) {
+        if (str_contains($normalizedSql, 'FROM users') && (str_contains($normalizedSql, 'WHERE id = :id') || str_contains($normalizedSql, 'WHERE id=:id'))) {
             $user = $this->users[(int) ($params['id'] ?? 0)] ?? null;
 
             return $user !== null ? [$user] : [];
