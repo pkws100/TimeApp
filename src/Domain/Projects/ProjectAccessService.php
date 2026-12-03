@@ -47,6 +47,33 @@ final class ProjectAccessService
         return in_array('*', $permissions, true) || in_array('projects.manage', $permissions, true);
     }
 
+    public function canAccessMaterials(array $user, int $projectId): bool
+    {
+        if (!$this->isActiveUser($user) || $projectId <= 0 || !$this->activeProjectExists($projectId)) {
+            return false;
+        }
+
+        if ($this->canManage($user)) {
+            return true;
+        }
+
+        return $this->hasActiveMembership($user, $projectId);
+    }
+
+    public function canReadMaterials(array $user, int $projectId): bool
+    {
+        if (!$this->isActiveUser($user) || $projectId <= 0 || !$this->projectExists($projectId)) {
+            return false;
+        }
+
+        if ($this->canManage($user)) {
+            return true;
+        }
+
+        return $this->activeProjectExists($projectId)
+            && $this->hasActiveMembership($user, $projectId);
+    }
+
     public function canAccess(array $user, int $projectId, bool $allowArchived = false): bool
     {
         if (!$this->isActiveUser($user) || $projectId <= 0) {

@@ -32,7 +32,7 @@ final class ProjectMaterialService
     public function list(array $user, int $projectId, string $scope = 'active'): array
     {
         $includeArchived = $scope === 'all' && $this->projectAccessService->canManage($user);
-        if (!$this->projectAccessService->canAccess($user, $projectId, $includeArchived)) {
+        if (!$this->projectAccessService->canReadMaterials($user, $projectId)) {
             throw new ProjectAccessDeniedException('Keine Berechtigung fuer dieses Projekt.');
         }
 

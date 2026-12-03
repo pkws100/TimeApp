@@ -216,6 +216,32 @@ final class TimeAccountServiceTest extends TestCase
         self::assertNull($future['employee_balance']['label']);
     }
 
+    public function testEmployeeAccountShowsOpeningBalanceOnCutoverEffectiveDate(): void
+    {
+        $pdo = new TimeAccountPdoDouble();
+        $pdo->users[1] = $pdo->user();
+        $pdo->cutovers[] = [
+            'id' => 17,
+            'user_id' => 1,
+            'effective_from' => '2026-07-15',
+            'opening_time_balance_minutes' => 90,
+            'leave_year' => 2026,
+            'annual_leave_entitlement_days' => '30.00',
+            'leave_carryover_days' => '0.00',
+            'opening_remaining_leave_days' => '30.00',
+            'status' => 'final',
+            'active_final_user_id' => 1,
+        ];
+
+        $account = $this->service($pdo)->employeeMonthlyAccount(1, 2026, 7, '2026-07-15');
+
+        self::assertSame('2026-07-14', $account['employee_balance']['as_of_date']);
+        self::assertSame(90, $account['employee_balance']['minutes']);
+        self::assertSame('+01:30', $account['employee_balance']['label']);
+        self::assertSame('positive', $account['employee_balance']['status']);
+        self::assertFalse($account['employee_balance']['current_day_included']);
+    }
+
     public function testEmployeeAccountClampsFutureMonthToCurrentBerlinMonth(): void
     {
         $pdo = new TimeAccountPdoDouble();

@@ -8,6 +8,7 @@ use App\Domain\App\MobileAppService;
 use App\Domain\Backup\PdoBackupDatabaseSource;
 use App\Domain\Files\FileAttachmentService;
 use App\Domain\Projects\ProjectAccessService;
+use App\Domain\Projects\ProjectAccessDeniedException;
 use App\Domain\Projects\ProjectDispatchService;
 use App\Domain\Projects\ProjectMaterialService;
 use App\Domain\Projects\ProjectService;
@@ -264,6 +265,39 @@ final class ProjectWorkOrdersDatabaseTest extends MariaDbTestCase
         );
         self::assertSame([], $service->list($this->actor($creatorId), $projectId));
         self::assertCount(2, $service->list($this->actor($creatorId, ['projects.manage']), $projectId, 'all'));
+    }
+
+    public function testMaterialAccessRequiresMembershipOrProjectManagementAndActiveProject(): void
+    {
+        $memberId = $this->createUser();
+        $otherId = $this->createUser();
+        $projectId = $this->createProject();
+        $this->assign($projectId, $memberId);
+        $service = new ProjectMaterialService($this->connection(), new ProjectAccessService($this->connection()));
+        self::assertSame([], $service->list($this->actor($memberId), $projectId));
+        self::assertSame([], $service->list($this->actor($otherId, ['projects.manage']), $projectId));
+        foreach (['files.manage', 'timesheets.manage'] as $permission) {
+            try {
+                $service->list($this->actor($otherId, [$permission]), $projectId);
+                self::fail($permission . ' darf ohne Mitgliedschaft keine Materialdaten lesen.');
+            } catch (ProjectAccessDeniedException) { self::assertTrue(true); }
+            try {
+                $service->create($this->actor($otherId, [$permission]), $projectId, ['description'=>'Nicht erlaubt','quantity'=>'1','work_date'=>date('Y-m-d')]);
+                self::fail($permission . ' darf ohne Projektzuordnung keinen Materialzugriff gewaehren.');
+            } catch (ProjectAccessDeniedException) { self::assertTrue(true); }
+        }
+        $this->connection()->execute('UPDATE projects SET status="archived" WHERE id=:project',['project'=>$projectId]);
+        self::assertSame([], $service->list($this->actor($otherId, ['projects.manage']), $projectId, 'all'));
+        try {
+            $service->list($this->actor($memberId), $projectId);
+            self::fail('Mitglieder duerfen Materialien archivierter Projekte nicht mehr lesen.');
+        } catch (ProjectAccessDeniedException) { self::assertTrue(true); }
+        foreach ([$this->actor($memberId), $this->actor($otherId, ['projects.manage'])] as $actor) {
+            try {
+                $service->create($actor, $projectId, ['description'=>'Archiviert','quantity'=>'1','work_date'=>date('Y-m-d')]);
+                self::fail('Auf archivierte Projekte darf kein Material gebucht werden.');
+            } catch (ProjectAccessDeniedException) { self::assertTrue(true); }
+        }
     }
 
     public function testMaterialValidationRejectsInvalidQuantityTextAndFutureDate(): void
