@@ -167,7 +167,8 @@ final class AdminPausePolicyRenderer
         $optional = $prefix !== '';
         $defaultNumber = static fn (int $value): string => $optional ? '' : ' value="' . $value . '" required';
         $inherit = $optional ? '<option value="">Wie in der Vorlage</option>' : '';
-        return '<label><span>Erfassungsmodus</span><select name="' . $prefix . 'capture_mode">' . $inherit . '<option value="stamped">Start und Ende stempeln</option><option value="manual">Bestätigte manuelle Erfassung</option></select></label>'
+        return '<label><span>Erfassungsmodus</span><select name="' . $prefix . 'capture_mode">' . $inherit . '<option value="stamped">Start und Ende stempeln</option><option value="manual">Bestätigte manuelle Erfassung</option><option value="automatic">Automatischer Abzug nach Pausenmodell</option></select></label>'
+            . '<p class="full-span muted">Automatisch: einmal je Arbeitstag nach abgeschlossenen Kommen-/Gehen-Buchungen. Dokumentierte Pausen werden angerechnet, nicht doppelt abgezogen. Der zusätzliche Modellabzug mindert die Kern-Innenzeit; bei zu wenig Innenzeit bleibt die Fensteraufteilung ungeklärt. Es werden keine Pausen-Uhrzeiten erzeugt. Bestehende Buchungen werden durch eine neue Zuordnung nicht rückwirkend geändert.</p>'
             . '<label><span>Mindestpause bei mehr als 6 Stunden (Min.)</span><input type="number" name="' . $prefix . 'minimum_over_six_minutes" min="30" max="1440"' . $defaultNumber(30) . '></label>'
             . '<label><span>Mindestpause bei mehr als 9 Stunden (Min.)</span><input type="number" name="' . $prefix . 'minimum_over_nine_minutes" min="45" max="1440"' . $defaultNumber(45) . '></label>'
             . '<label><span>Zusätzliche Pausenminuten je Arbeitstag</span><input type="number" name="' . $prefix . 'additional_minutes" min="0" max="1440"' . $defaultNumber(0) . '></label>'
@@ -177,7 +178,11 @@ final class AdminPausePolicyRenderer
 
     private function ruleDetail(array $policy): string
     {
-        $mode = $policy['capture_mode'] === 'manual' ? 'Bestätigte manuelle Erfassung' : 'Start und Ende stempeln';
+        $mode = match ($policy['capture_mode']) {
+            'automatic' => 'Automatischer Abzug nach Pausenmodell (Innenzeit)',
+            'manual' => 'Bestätigte manuelle Erfassung',
+            default => 'Start und Ende stempeln',
+        };
         $windows = array_map(static fn (array $item): string => $item['start'] . '–' . $item['end'], $policy['planned_windows']);
         return '<div>' . $mode . '</div><div>Mehr als 6 Std. ' . (int) $policy['minimum_over_six_minutes'] . ' Min. · Mehr als 9 Std. ' . (int) $policy['minimum_over_nine_minutes'] . ' Min.</div>'
             . ((int) $policy['additional_minutes'] > 0 ? '<div>Zusätzlich ' . (int) $policy['additional_minutes'] . ' Min. je Arbeitstag</div>' : '')

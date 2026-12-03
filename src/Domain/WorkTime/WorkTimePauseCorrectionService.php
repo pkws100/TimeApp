@@ -207,6 +207,7 @@ final class WorkTimePauseCorrectionService
                 if ($before['duration_records'] !== []) {
                     $this->pauses->markDurationsPlaced($timesheetId);
                 }
+                $this->pauses?->recalculateAutomaticDay((int) $entry['user_id'], $entry['work_date'], $actorId);
                 $after = $this->details($timesheetId);
                 $this->connection->execute('INSERT INTO work_time_pause_corrections (timesheet_id, user_id, actor_user_id, request_id, reason, source_token, intervals_json, before_json, after_json) VALUES (:timesheet, :user_id, :actor, :request_id, :reason, :source_token, :intervals, :before_json, :after_json)', ['timesheet' => $timesheetId, 'user_id' => $entry['user_id'], 'actor' => $actorId, 'request_id' => $requestId, 'reason' => $reason, 'source_token' => $sourceToken, 'intervals' => $this->json($normalized), 'before_json' => $this->json($this->snapshot($before)), 'after_json' => $this->json($this->snapshot($after))]);
                 $auditId = $this->connection->lastInsertId();

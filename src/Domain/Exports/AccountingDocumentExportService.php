@@ -521,7 +521,12 @@ final class AccountingDocumentExportService
             'Zeitraum bis' => (string) $row['period_end'],
             'Innerhalb der Kernarbeitszeit' => $this->nullableMinutes($row['inside_window_minutes'] ?? null),
             'Außerhalb der Kernarbeitszeit' => $this->nullableMinutes($row['outside_window_minutes'] ?? null),
-            'Berechnungsstatus' => 'Unverbindliche Vorschau',
+            'Berechnungsstatus' => match ($row['window_calculation_status'] ?? '') {
+                'needs_clarification' => 'Klärung erforderlich: Pausennachweise, Zeitfenster oder Buchungskonflikte prüfen',
+                'open' => 'Laufende Buchung: noch nicht vollständig berechenbar',
+                'no_policy' => 'Keine Kernarbeitszeit zugeordnet',
+                default => !empty($row['modelled_break_minutes']) ? 'Vorschau nach Pausenmodell; Pausenlage nicht nachgewiesen' : 'Unverbindliche Vorschau',
+            },
             'Sollzeit im Zeitraum' => $this->nullableMinutes($row['target_minutes'] ?? null),
             'Solltage im Zeitraum' => $row['required_days'] ?? null,
         ], $this->personnelSummaries($package));
@@ -701,11 +706,13 @@ final class AccountingDocumentExportService
         $dates = implode(', ', $assessment['linked_work_dates'] ?? []);
         $status = match ($assessment['calculation_status'] ?? '') {
             'resolved' => 'geprüft',
+            'modelled' => 'nach Pausenmodell berechnet; Pausenlage nicht nachgewiesen',
             'pending' => 'laufend',
             'needs_clarification' => 'klärungsbedürftig',
             default => '',
         };
         return $dates . ' · ' . $status
+            . (isset($assessment['modelled_break_minutes']) ? ' · Modellabzug ' . $this->minutes((int) $assessment['modelled_break_minutes']) : '')
             . ' · Dokumentiert ' . $this->minutes((int) $assessment['documented_break_minutes'])
             . ' · Pflicht ' . $this->minutes((int) $assessment['required_break_minutes'])
             . ' · Fehlend ' . $this->minutes((int) $assessment['missing_break_minutes'])

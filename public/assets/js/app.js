@@ -2266,7 +2266,8 @@
         }
         if (sourcePreview.booking_overlap && !state.today?.booking_overlap) html += bookingOverlapNotice();
         if (completedRows.length) {
-            html += '<div class="app-stat-list"><div class="app-stat-row"><span>Tatsächliche Arbeit (abgeschlossen)</span><strong>' + escapeHtml(duration(preview.actual_work_minutes)) + '</strong></div>'
+            const modelled = completedRows.some((row) => row.calculation?.calculation_basis === 'pause_model');
+            html += '<div class="app-stat-list"><div class="app-stat-row"><span>' + (modelled ? 'Arbeitszeit nach Pausenmodell (abgeschlossen)' : 'Tatsächliche Arbeit (abgeschlossen)') + '</span><strong>' + escapeHtml(duration(preview.actual_work_minutes)) + '</strong></div>'
                 + '<div class="app-stat-row"><span>Fensteranrechnung (unverbindliche Vorschau)</span><strong>' + escapeHtml(duration(preview.accountable_work_minutes)) + '</strong></div>'
                 + '<div class="app-stat-row"><span>Außenzeit offen</span><strong>' + escapeHtml(duration(preview.outside_pending_minutes)) + '</strong></div></div>'
                 + '<p class="muted">Vorschau zur Prüfung; die bestehende Kontoberechnung bleibt maßgeblich. Bei ungeklärter Pausenlage ist keine genaue Zuordnung möglich.</p>';
@@ -2939,14 +2940,16 @@
         if (!assessment) return '';
         const values = [
             ['Dokumentierte Pause', assessment.documented_break_minutes],
+            ...(assessment.calculation_basis === 'pause_model' ? [['Automatischer Modellabzug', assessment.modelled_break_minutes]] : []),
             ['Erforderliche Pause', assessment.required_break_minutes],
-            ['Fehlende oder ungeklärte Pause', assessment.missing_break_minutes],
-            ['Tatsächliche Arbeitszeit', assessment.actual_work_minutes],
+            [assessment.calculation_basis === 'pause_model' ? 'Nicht durch Pausenstempel belegt' : 'Fehlende oder ungeklärte Pause', assessment.missing_break_minutes],
+            [assessment.calculation_basis === 'pause_model' ? 'Arbeitszeit nach Pausenmodell' : 'Tatsächliche Arbeitszeit', assessment.actual_work_minutes],
             ['Längste ununterbrochene Arbeitszeit', assessment.longest_uninterrupted_work_minutes],
         ];
         const rows = values.map(([label, value]) => '<div class="app-stat-row"><span>' + label + '</span><strong>'
             + (value === null || value === undefined ? '—' : escapeHtml(formatDurationMinutes(value))) + '</strong></div>').join('');
         const statuses = {
+            modelled: 'Nach Pausenmodell berechnet · keine gestempelten Pausen-Uhrzeiten; zeitliche Lage nicht nachgewiesen',
             pending: 'Vorläufig · Auswertung während des laufenden Einsatzes',
             needs_clarification: 'Klärungsbedarf · Pausendauer oder zeitliche Lage prüfen',
             pending_sync: 'Vorläufig · Pausen warten auf Synchronisierung',

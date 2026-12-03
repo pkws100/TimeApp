@@ -202,7 +202,7 @@ final class PausePolicyService
         }
         $values = array_replace(self::FIELDS, array_intersect_key($input, self::FIELDS));
         $mode = $values['capture_mode'];
-        if (!in_array($mode, ['stamped', 'manual'], true)) {
+        if (!in_array($mode, ['stamped', 'manual', 'automatic'], true)) {
             throw new InvalidArgumentException('Bitte einen gültigen Erfassungsmodus wählen.');
         }
         $short = $this->minutes($values['minimum_over_six_minutes'], 30, 'Mindestpause bei mehr als 6 Stunden');

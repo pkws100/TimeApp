@@ -111,6 +111,9 @@ final class WorkTimePreviewService
             $legacy = $pauseModel === null ? max(0, (int) ($entry['break_minutes'] ?? 0) - $known) : 0;
             $assessment = (new PauseAssessmentCalculator())->assess([$entry + ['breaks' => $documented, 'legacy_deduction_minutes' => $legacy]], $pauseModel ?? []);
             $row['calculation'] = ['actual_work_minutes' => empty($entry['end_time']) ? null : $assessment['actual_work_minutes'], 'inside_window_minutes' => 0, 'outside_before_minutes' => 0, 'outside_after_minutes' => 0, 'outside_gap_minutes' => 0, 'outside_pending_minutes' => 0, 'outside_approved_minutes' => 0, 'outside_rejected_minutes' => 0, 'outside_disputed_minutes' => 0, 'accountable_work_minutes' => (int) ($entry['net_minutes'] ?? 0), 'calculation_status' => 'no_policy', 'unresolved' => false, 'preview_only' => true, 'outside_segments' => [], 'documented_break_minutes' => $assessment['documented_break_minutes'], 'unplaced_break_minutes' => $assessment['unplaced_break_minutes'] + $legacy];
+            if (($pauseModel['capture_mode'] ?? '') === 'automatic') {
+                $row['calculation'] += ['modelled_break_minutes' => (int) ($entry['modelled_break_minutes'] ?? 0), 'calculation_basis' => 'pause_model', 'pause_timing_unverified' => !empty($entry['modelled_break_minutes'])];
+            }
             return $row;
         }
         $calculationPolicy = array_intersect_key($policy, array_flip(['windows', 'timezone', 'early_check_in_mode', 'policy_version_id', 'assignment_id']));
@@ -150,7 +153,8 @@ final class WorkTimePreviewService
                     $date,
                     $decisions,
                     max(0, (int) $entry['break_minutes']),
-                    $calendarWindows
+                    $calendarWindows,
+                    ($pauseModel['capture_mode'] ?? '') === 'automatic' ? (int) ($entry['modelled_break_minutes'] ?? 0) : 0
                 );
                 if ($row['calculation']['unplaced_break_minutes'] > 0) {
                     // Legacy break_minutes also includes automatic legal deductions. Without

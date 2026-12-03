@@ -51,6 +51,7 @@
 - Backup und Restore entdecken Anwendungstabellen dynamisch ueber `information_schema`. Die Projektmaterial- und Dispatch-Tabellen werden dadurch ohne separate Whitelist vollstaendig in neue Backups aufgenommen.
 
 ## Zeiterfassungslogik
+- Explizit automatische Pausenmodelle speichern den rechnerischen Anteil getrennt in `timesheets.modelled_break_minutes`; die Spalte ist Teil der system-versionierten Historie. `break_minutes` bleibt die Gesamtpause, `net_minutes` die konsistente Nettozeit. Policy-Snapshots und Aenderungsjournal halten Modus und Herkunft fest. Modellabzuege sind keine gestempelten Intervalle. Siehe `AUTOMATIC_PAUSES.md`.
 - Arbeitsbloecke speichern Brutto-, Pausen- und Netto-Minuten.
 - Das Legacy-Verfahren speichert rechnerische Mindestabzuege. Neue Buchungen mit aktivem Pausenmodell speichern dokumentierte Pausen und die daraus ermittelte Arbeitszeit. Die gesetzliche Mindestpause sowie fehlende Minuten sind eigene berechnete Felder.
 - Spesen werden ueber `expenses_amount` erfasst, damit PDF- und Exportberichte dieselbe Datenbasis verwenden.

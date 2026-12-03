@@ -154,9 +154,11 @@ final class AdminPausePolicyController
                 }
                 $breaks[] = ['break_started_at' => $breakStart->format('Y-m-d H:i:s'), 'break_ended_at' => $breakEnd->format('Y-m-d H:i:s')];
             }
-            $result = (new PauseAssessmentCalculator())->assess([[
-                'work_date' => $workDate, 'start_time' => $startTime, 'end_time' => $endTime, 'breaks' => $breaks,
-            ]], $policy);
+            $entry = ['id' => 1, 'work_date' => $workDate, 'start_time' => $startTime, 'end_time' => $endTime, 'breaks' => $breaks];
+            if (($policy['capture_mode'] ?? '') === 'automatic') {
+                $entry += (new \App\Domain\Timesheets\AutomaticPauseCalculator())->allocate([$entry], $policy)[1];
+            }
+            $result = (new PauseAssessmentCalculator())->assess([$entry], $policy);
             return Response::json(['ok' => true, 'data' => $result]);
         } catch (InvalidArgumentException $exception) {
             return Response::json(['ok' => false, 'message' => $exception->getMessage()], 422);

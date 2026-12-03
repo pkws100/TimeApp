@@ -421,6 +421,7 @@ final class AdminBookingService
                         $this->pauses->addDuration($bookingId, $adminUserId, $documented, 'admin_manual', null);
                     }
                 }
+                $this->pauses?->recalculateAutomaticDay((int) $normalized['user_id'], $normalized['work_date'], $adminUserId);
                 $after = $this->find($bookingId);
                 $this->logChange($bookingId, 'manual_created', $adminUserId, $reason, null, $after);
             });
@@ -473,6 +474,11 @@ final class AdminBookingService
                 }
                 if ($pausePolicy !== null && !empty($normalized['start_time'])) {
                     $normalized = array_replace($normalized, $this->calculator->calculateDocumented($normalized['work_date'], $normalized['start_time'], $normalized['end_time'], $recordedBreaks));
+                    if (($pausePolicy['capture_mode'] ?? '') === 'automatic') {
+                        $modelled = min($normalized['net_minutes'], (int) ($before['modelled_break_minutes'] ?? 0));
+                        $normalized['break_minutes'] += $modelled;
+                        $normalized['net_minutes'] -= $modelled;
+                    }
                 }
             }
             $this->assertAccountingPeriodOpen(
@@ -513,6 +519,7 @@ final class AdminBookingService
                     ])
                 );
 
+                $this->pauses?->recalculateAutomaticDay((int) $before['user_id'], $normalized['work_date'], $changedByUserId);
                 $after = $this->find($id);
                 $this->logChange($id, 'updated', $changedByUserId, $reason, $before, $after);
             });
@@ -731,6 +738,7 @@ final class AdminBookingService
             'timesheets.gross_minutes',
             'timesheets.break_minutes',
             'timesheets.net_minutes',
+            $this->connection->columnExists('timesheets', 'modelled_break_minutes') ? 'timesheets.modelled_break_minutes' : '0 AS modelled_break_minutes',
             TimesheetOverlap::disputedSql('timesheets') . ' AS booking_overlap',
             $this->creditedMinutesSelect(),
             'timesheets.expenses_amount',
@@ -889,6 +897,7 @@ final class AdminBookingService
                     $this->signatureService?->archiveActiveForTimesheet($id, $changedByUserId);
                 }
 
+                $this->pauses?->recalculateAutomaticDay((int) $current['user_id'], $current['work_date'], $changedByUserId);
                 $after = $this->find($id);
                 $this->logChange($id, $archived ? 'archived' : 'restored', $changedByUserId, $reason, $current, $after);
             });

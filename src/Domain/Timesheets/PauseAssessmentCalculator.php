@@ -19,6 +19,8 @@ final class PauseAssessmentCalculator
         $legacyDeduction = $unplaced = $qualifying = 0;
         $running = false;
         $uncertain = false;
+        $automatic = ($policy['capture_mode'] ?? '') === 'automatic';
+        $modelled = 0;
 
         foreach ($entries as $entry) {
             if (empty($entry['start_time'])) {
@@ -33,6 +35,7 @@ final class PauseAssessmentCalculator
                 $running = $running || empty($entry['end_time']);
                 $uncertain = $uncertain || $evidence['uncertain'];
                 $legacyDeduction += max(0, (int) ($entry['legacy_deduction_minutes'] ?? 0));
+                $modelled += max(0, (int) ($entry['modelled_break_minutes'] ?? 0));
                 $recordedBookings[] = [$start, $end];
                 $bookings[] = [$start, $evidence['open_start'] ?? $end];
                 foreach ($evidence['placed'] as $interval) {
@@ -58,13 +61,14 @@ final class PauseAssessmentCalculator
             $qualifying += $duration >= self::MINIMUM_BREAK_SECONDS ? $duration : 0;
         }
         $totalBooked = array_sum(array_map(static fn (array $interval): int => $interval[1] - $interval[0], $bookings));
-        $actual = max(0, $totalBooked - $documented);
+        $actual = max(0, $totalBooked - $documented - ($automatic ? $modelled * 60 : 0));
         $longest = $this->longestWorkRun($bookings, $placed);
         $uncertain = $uncertain || $overlappingBookings || $overlappingPauses;
 
+        $threshold = $automatic ? $totalBooked : $actual;
         $required = match (true) {
-            $actual > 9 * 3600 => max(45, (int) ($policy['minimum_over_nine_minutes'] ?? 45), (int) ($policy['minimum_over_six_minutes'] ?? 30)),
-            $actual > 6 * 3600 => max(30, (int) ($policy['minimum_over_six_minutes'] ?? 30)),
+            $threshold > 9 * 3600 => max(45, (int) ($policy['minimum_over_nine_minutes'] ?? 45), (int) ($policy['minimum_over_six_minutes'] ?? 30)),
+            $threshold > 6 * 3600 => max(30, (int) ($policy['minimum_over_six_minutes'] ?? 30)),
             default => 0,
         };
         if ($actual > 0) {
@@ -74,6 +78,7 @@ final class PauseAssessmentCalculator
         $actualKnown = !$uncertain && $legacyDeduction === 0;
         $placementUnclear = $unplaced > 0 && $longest > 6 * 3600;
         $status = match (true) {
+            $automatic && $modelled > 0 && $actualKnown && $unplaced === 0 && $missing <= $modelled => $running ? 'pending' : 'modelled',
             !$actualKnown || $placementUnclear || $missing > 0 || $longest > 6 * 3600 => 'needs_clarification',
             $running => 'pending',
             default => 'resolved',
@@ -81,16 +86,19 @@ final class PauseAssessmentCalculator
 
         return [
             'documented_break_minutes' => intdiv($documented, 60),
+            ...(!$automatic ? [] : ['modelled_break_minutes' => $modelled, 'calculation_basis' => 'pause_model',
+                'pause_timing_unverified' => $modelled > 0,
+                'notice' => 'Modellabzug ist keine gestempelte Pause und kein Nachweis ihrer zeitlichen Lage.']),
             'qualifying_break_minutes' => intdiv($qualifying, 60),
             'required_break_minutes' => $required,
             'missing_break_minutes' => $missing,
             'actual_work_minutes' => $actualKnown ? intdiv($actual, 60) : null,
             'calculation_status' => $status,
-            'longest_uninterrupted_work_minutes' => $actualKnown && !$placementUnclear ? intdiv($longest, 60) : null,
+            'longest_uninterrupted_work_minutes' => $actualKnown && !$placementUnclear && $modelled === 0 ? intdiv($longest, 60) : null,
             'unplaced_break_minutes' => intdiv($unplaced, 60),
             'legacy_deduction_minutes' => $legacyDeduction,
             'is_running' => $running,
-            'continuous_work_limit_exceeded' => $actualKnown && !$placementUnclear && $longest > 6 * 3600,
+            'continuous_work_limit_exceeded' => $actualKnown && !$placementUnclear && $modelled === 0 && $longest > 6 * 3600,
         ];
     }
 
