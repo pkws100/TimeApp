@@ -25,7 +25,7 @@ async function materialApp(page, initialPath = '/app/projektwahl?project=1') {
     projects: [1, 2].map((id) => ({ id, project_number: 'P-00' + id, name: 'Baustelle ' + id,
       work_instructions: Array.from({ length: 12 }, (_, line) => 'Arbeitsschritt ' + (line + 1)).join('\n') })),
     materials: { 1: [], 2: [] }, posts: [], entries: new Map(), nextPost: null,
-    holdPost: null, holdGet: null, materialError: null, workEntry: null, timeActions: []
+    holdPost: null, holdGet: null, materialError: null, workEntry: null, timeActions: [], offline: false
   };
   const flags = { show_project_files: true, show_project_work_instructions: true, show_project_materials: true };
   const user = () => ({ id: state.userId, display_name: state.userId === 7 ? 'Max Beispiel' : 'Erika Beispiel',
@@ -39,6 +39,7 @@ async function materialApp(page, initialPath = '/app/projektwahl?project=1') {
   await page.route('**/*', async (route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
+    if (state.offline && pathname.startsWith('/api/')) return route.abort('internetdisconnected');
     const json = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
     if (pathname === '/assets/js/app.js' || pathname === '/assets/css/app.css') {
       const baseline = process.env.PWA_PROJECT_CONTEXT_BASELINE || (process.env.PWA_MATERIAL_BASELINE === '1' ? '9774a446ffb247d27eb5a40c7d6d9e73d1a7942b' : '');
@@ -671,12 +672,25 @@ test('a material-only read denial preserves the project and durable drafts, also
   await expect(page.getByText('Andere Projektbereiche bleiben verfuegbar.', { exact: false })).toBeVisible();
   await expect(page.locator('#projectMaterialForm')).toHaveCount(0);
   await waitDraft(page, 'Entwurf bleibt erhalten');
-  await page.context().setOffline(true);
+  // Keep the routed shell fixture available: WebKit cannot navigate while
+  // context-offline with service workers blocked. All API traffic is still
+  // aborted, and the fresh document reports navigator.onLine=false.
+  await page.addInitScript(() => Object.defineProperty(navigator, 'onLine', {
+    configurable: true, get: () => sessionStorage.getItem('material-offline') !== '1'
+  }));
+  await page.evaluate(() => sessionStorage.setItem('material-offline', '1'));
+  state.offline = true;
   await page.reload();
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false);
   await expect(page.locator('#projectSelect')).toHaveValue('1');
   await expect(page.getByText('Andere Projektbereiche bleiben verfuegbar.', { exact: false })).toBeVisible();
-  await page.context().setOffline(false);
+  state.offline = false;
   state.materialError = null;
+  await page.evaluate(() => {
+    sessionStorage.removeItem('material-offline');
+    window.dispatchEvent(new Event('online'));
+  });
+  expect(await page.evaluate(() => navigator.onLine)).toBe(true);
   await refresh(page, state);
   await expect(page.locator('#projectMaterialDescription')).toHaveValue('Entwurf bleibt erhalten');
 });
