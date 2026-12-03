@@ -252,6 +252,15 @@ test.describe('Digitale Personalakte im isolierten Testbetrieb', () => {
     const { admin, employee, foreign, type } = fixture();
     const navigation = [];
     const responses = [];
+    const redirectCategory = response => {
+      const location = response.headers().location;
+      if (!location) return 'none';
+      const target = new URL(location, response.url());
+      if (target.origin !== new URL(response.url()).origin) return 'foreign_origin';
+      if (target.pathname === '/admin/login') return 'login';
+      if (/^\/admin\/personnel-documents\/\d+$/.test(target.pathname)) return target.search ? 'document_with_query' : 'document';
+      return 'other';
+    };
     page.on('request', request => {
       if (request.isNavigationRequest()) navigation.push({ method: request.method(), path: new URL(request.url()).pathname.replace(/\d+/g, ':id') });
     });
@@ -284,20 +293,34 @@ test.describe('Digitale Personalakte im isolierten Testbetrieb', () => {
       page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/correct')),
       correct.getByRole('button', { name: 'Korrigierte Zuordnung speichern' }).click()
     ]);
-    expect(corrected.status(), 'Correction POST must redirect after the atomic archive/create operation').toBe(303);
     try {
+      expect(corrected.status(), 'Correction POST must redirect after the atomic archive/create operation').toBe(303);
+      expect(redirectCategory(corrected), 'A login or error redirect does not confirm the correction').toBe('document');
+      expect(new URL(corrected.headers().location, corrected.url()).pathname).not.toBe(new URL(oldDocument).pathname);
       await expect(page.getByText(/Die neue Zuordnung wurde angelegt/)).toBeVisible();
     } catch (failure) {
       const observed = await Promise.all(responses.map(async response => ({
         status: response.status(), method: response.request().method(),
         path: new URL(response.url()).pathname.replace(/\d+/g, ':id'),
+        redirect: redirectCategory(response),
         notice: (await response.text().catch(() => '')).includes('Die neue Zuordnung wurde angelegt')
       })));
-      const state = await page.evaluate(() => ({
-        path: location.pathname.replace(/\d+/g, ':id'),
-        recordsHidden: document.querySelector('[data-personnel-records]')?.hidden,
-        notice: document.body.textContent.includes('Die neue Zuordnung wurde angelegt')
-      }));
+      const state = await page.evaluate(() => {
+        const errors = Array.from(document.querySelectorAll('[data-personnel-error], .notice.error, [role="alert"], body > main > p'))
+          .filter(element => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden')
+          .map(element => element.textContent).join(' ');
+        const categories = [
+          ['session', /Sitzung|erneut an/], ['permission', /Berechtigung/], ['csrf', /aktiven Sitzung zugeordnet/],
+          ['format', /Anfrageformat/], ['fields', /Formulareingaben|eingegebenen Felder/],
+          ['unavailable', /nicht verfügbar|momentan nicht sicher/], ['conflict', /zwischenzeitlich|bereits verarbeitet/]
+        ].filter(([, pattern]) => pattern.test(errors)).map(([category]) => category);
+        return {
+          path: location.pathname.replace(/\d+/g, ':id'), ready: document.readyState,
+          recordsHidden: document.querySelector('[data-personnel-records]')?.hidden,
+          notice: document.body.textContent.includes('Die neue Zuordnung wurde angelegt'),
+          errors: categories.length ? categories : [errors ? 'other_visible_error' : 'none']
+        };
+      });
       failure.message += '\nSanitized correction navigation: ' + JSON.stringify({ navigation, responses: observed, state });
       throw failure;
     }
