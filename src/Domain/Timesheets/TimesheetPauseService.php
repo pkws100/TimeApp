@@ -90,7 +90,7 @@ final class TimesheetPauseService
             if (!empty($entry['end_time'])) {
                 $this->validateEvidence($entry, $entry['breaks']);
                 $window = $windows->assignedPolicyFor($userId, $date);
-                if ($window !== null) {
+                if ($window !== null && $entry['end_time'] !== $entry['start_time']) {
                     $calendarWindows = (new WorkTimePreviewService($this->connection, $windows))->windowOverrides(
                         $entry, $window, fn (string $day): ?array => $windows->assignedPolicyFor($userId, $day)
                     );
