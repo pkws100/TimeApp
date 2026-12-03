@@ -67,6 +67,43 @@ test.beforeEach(() => {
     expect(fixture, 'Run through tests/Support/run-personnel-admin-ui.sh').not.toBeNull();
 });
 
+for (const interveningRead of ['overview', 'head']) {
+    test(`correction confirmation survives an intervening ${interveningRead} request`, async ({ request: api }) => {
+        await signIn(api, fixture.admin);
+        let token = await csrf(api, `${root}/users/${numeric(fixture.employee.id)}`);
+        const created = await api.post(`${root}/users/${numeric(fixture.employee.id)}/documents`, {
+            form: { csrf_token: token, request_id: key(), document_type_id: String(numeric(fixture.type)) },
+            maxRedirects: 0,
+        });
+        expect(created.status()).toBe(303);
+        const original = created.headers().location;
+        expect(original).toMatch(/^\/admin\/personnel-documents\/\d+$/);
+        token = await csrf(api, original);
+        const corrected = await api.post(`${original}/correct`, {
+            form: { csrf_token: token, request_id: key(), expected_revision: '1', confirm: '1',
+                reason: 'incorrect_assignment', replacement_employee_id: String(numeric(fixture.foreign.id)),
+                document_type_id: String(numeric(fixture.type)) },
+            maxRedirects: 0,
+        });
+        expect(corrected.status()).toBe(303);
+        const destination = corrected.headers().location;
+        expect(destination).toMatch(/^\/admin\/personnel-documents\/\d+$/);
+        expect(destination).not.toBe(original);
+        const notice = 'Die neue Zuordnung wurde angelegt';
+        const intervening = interveningRead === 'head' ? await api.head(destination) : await api.get(root);
+        expect(intervening.status()).toBe(200);
+        expect((await intervening.text()).includes(notice), 'An unrelated response must not display the confirmation').toBe(false);
+        const target = await api.get(destination);
+        expect(target.status()).toBe(200);
+        expect((await target.text()).includes(notice), 'Only the redirected document GET consumes its confirmation').toBe(true);
+        const refreshed = await api.get(destination);
+        expect((await refreshed.text()).includes(notice), 'Confirmation remains single-use').toBe(false);
+        const source = await api.get(original);
+        expect(source.status()).toBe(200);
+        expect((await source.text()).includes('Archiviert')).toBe(true);
+    });
+}
+
 test('disabled mode and failed synthetic boundaries cannot expose private or fallback routes', async ({ request: api, baseURL }) => {
     const anonymous = await api.get(root, { maxRedirects: 0 });
     expect(anonymous.status()).toBe(302);
