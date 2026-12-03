@@ -248,6 +248,7 @@ final class AccountingDocumentExportService
         }
 
         $additionalSheets = [
+            'Mitarbeiteruebersicht' => $this->employeeOverviewRows($package),
             'Abwesenheiten' => $this->absenceRows($package),
             'Urlaubskonten' => $this->vacationRows($package),
             'Kernarbeitszeit' => $this->coreTimeRows($package),
@@ -257,7 +258,7 @@ final class AccountingDocumentExportService
             if ($dataRows === []) {
                 continue;
             }
-            $sheet = $spreadsheet->createSheet();
+            $sheet = $spreadsheet->createSheet($title === 'Mitarbeiteruebersicht' ? 1 : null);
             $sheet->setTitle($title);
             $sheet->fromArray($this->sheetRow(array_keys($dataRows[0])), null, 'A1', true);
             $sheet->fromArray($this->sheetRows($dataRows), null, 'A2', true);
@@ -307,6 +308,20 @@ final class AccountingDocumentExportService
             if (in_array($sheet->getTitle(), ['Kernarbeitszeit', 'Fensterzeiten'], true)) {
                 $sheet->getStyle('A2:' . $lastColumn . $lastRow)->getAlignment()->setWrapText(true);
                 $sheet->getColumnDimension('F')->setAutoSize(false)->setWidth(58);
+            }
+            if ($sheet->getTitle() === 'Mitarbeiteruebersicht') {
+                $sheet->setShowGridlines(false);
+                $sheet->getRowDimension(1)->setRowHeight(32);
+                $sheet->getStyle('A1:I1')->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
+                $sheet->getStyle('D2:E' . $lastRow)->getNumberFormat()->setFormatCode('0.00');
+                $sheet->getStyle('F2:I' . $lastRow)->getNumberFormat()->setFormatCode('0.##');
+                foreach (['A'=>18,'B'=>25,'C'=>22,'D'=>18,'E'=>18,'F'=>19,'G'=>19,'H'=>19,'I'=>21] as $column=>$width) {
+                    $sheet->getColumnDimension($column)->setAutoSize(false)->setWidth($width);
+                }
+                for ($row=2; $row<=$lastRow; ++$row) {
+                    $sheet->setCellValueExplicit('A'.$row, $this->safeXlsxCell($additionalSheets['Mitarbeiteruebersicht'][$row-2]['Personalnummer']), \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+                    $sheet->getRowDimension($row)->setRowHeight(24);
+                }
             }
         }
 
@@ -421,9 +436,30 @@ final class AccountingDocumentExportService
             if ($this->personnelSummaries($package) !== []) {
                 $rows[] = ['Kontobasis des Resturlaubs', 'Resturlaub basiert auf dem Kontostart; davor gebuchter Urlaub ist im Eröffnungsbestand berücksichtigt.'];
             }
+            if ($this->employeeOverviewRows($package) !== []) {
+                $rows[] = ['Mitarbeiterübersicht: Stunden', 'Dezimalstunden bis Standdatum. Soll = effektives Vertragssoll nach Feiertagen/Betriebsschließungen. Ist = Netto-Arbeitszeit nach Pausen, ohne Abwesenheitsgutschriften; nicht nur Kern-Innenzeit.'];
+                $rows[] = ['Mitarbeiterübersicht: Tage und Anzahl', 'Feiertage = Feiertage auf individuellen Solltagen. Krankheit und Urlaub = anrechenbare Tage, Urlaub nur bezahlt. Anzahl Buchungen = einbezogene Buchungen aller Typen bis Standdatum.'];
+                $rows[] = ['Mitarbeiterübersicht: unvollständiges Ist', 'Bei offenen oder überlappenden Arbeitsbuchungen bleibt Ist leer. Die Kernzeitaufteilung und ihr Klärungsstatus stehen separat unter Fensterzeiten.'];
+            }
         }
 
         return $rows;
+    }
+
+    private function employeeOverviewRows(array $package): array
+    {
+        // Old finalized snapshots must never acquire today's names or calendar.
+        return array_map(static fn (array $row): array => [
+            'Personalnummer' => (string) $row['employee_number'],
+            'Name' => (string) $row['employee_last_name'],
+            'Vorname' => (string) $row['employee_first_name'],
+            'Soll Stunden' => $row['target_minutes'] / 60,
+            'Ist Stunden' => $row['work_net_minutes'] === null ? null : $row['work_net_minutes'] / 60,
+            'Feiertage (Tage)' => $row['public_holiday_days'],
+            'Krankheit (Tage)' => $row['sick_days'],
+            'Urlaub (Tage)' => $row['vacation_taken_days'],
+            'Anzahl Buchungen' => $row['booking_count'],
+        ], array_values(array_filter($this->personnelSummaries($package), static fn (array $row): bool => ($row['employee_overview_version'] ?? 0) === 1)));
     }
 
     private function absenceRows(array $package): array

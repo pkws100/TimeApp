@@ -6,6 +6,7 @@ namespace App\Domain\Exports;
 
 use App\Domain\TimeAccounts\DailyTargetService;
 use App\Domain\TimeAccounts\TimeAccountService;
+use App\Domain\Timesheets\TimesheetOverlap;
 use App\Domain\WorkTime\WorkTimePolicyService;
 use App\Domain\WorkTime\WorkTimePreviewService;
 use App\Infrastructure\Database\DatabaseConnection;
@@ -63,9 +64,13 @@ final class AccountingEmployeeSummaryService
                 $days = $asOf < $from ? [] : $this->targets->breakdown($user, $from, $asOf);
                 $vacation = $this->accounts->vacationYearAsOf($userId, $year, $asOf, $user);
                 $paid = $unpaid = $sick = $credits = [];
+                $workNet = $bookingCount = 0;
                 foreach ($items as $item) {
                     $date = (string) $item['work_date'];
-                    if ((int) $item['user_id'] !== $userId || $date < $from || $date > $asOf || (int) ($days[$date]['effective_minutes'] ?? 0) <= 0) { continue; }
+                    if ((int) $item['user_id'] !== $userId || $date < $from || $date > $asOf) { continue; }
+                    ++$bookingCount;
+                    if ($item['entry_type'] === 'work') { $workNet += (int) $item['net_minutes']; }
+                    if ((int) ($days[$date]['effective_minutes'] ?? 0) <= 0) { continue; }
                     $type = (string) $item['entry_type'];
                     $reason = $item['absence_reason_code'] ?? null;
                     if ($type === 'vacation' && ($reason === null || $reason === 'vacation_paid')) { $paid[$date] = true; }
@@ -77,6 +82,15 @@ final class AccountingEmployeeSummaryService
                     }
                 }
                 $window = $asOf < $from ? [] : $this->preview->forUserPeriod($userId, $from, $asOf);
+                // Preview items omit overlaps. Inspect the source independently so
+                // missing/conflicting work never looks like a complete zero sum,
+                // including when the optional core-window feature is disabled.
+                $incompleteWork = $asOf >= $from && (int) $this->connection->fetchColumn(
+                    'SELECT COUNT(*) FROM timesheets t WHERE t.user_id=:user AND t.work_date BETWEEN :date_from AND :date_to
+                     AND t.entry_type="work" AND COALESCE(t.is_deleted,0)=0
+                     AND (t.start_time IS NULL OR t.end_time IS NULL OR ' . TimesheetOverlap::disputedSql('t') . ')',
+                    ['user' => $userId, 'date_from' => $from, 'date_to' => $asOf]
+                ) > 0;
                 $inside = $window['inside_window_minutes'] ?? null;
                 $outside = isset($window['outside_before_minutes'], $window['outside_after_minutes'], $window['outside_gap_minutes'])
                     ? $window['outside_before_minutes'] + $window['outside_after_minutes'] + $window['outside_gap_minutes'] : null;
@@ -86,6 +100,11 @@ final class AccountingEmployeeSummaryService
                 $summaries[] = [
                     'user_id' => $userId, 'employee_number' => (string) ($user['employee_number'] ?? ''),
                     'employee_name' => trim((string) $user['first_name'] . ' ' . (string) $user['last_name']),
+                    'employee_overview_version' => 1,
+                    'employee_first_name' => (string) $user['first_name'], 'employee_last_name' => (string) $user['last_name'],
+                    'work_net_minutes' => $incompleteWork ? null : $workNet, 'work_net_complete' => !$incompleteWork,
+                    'booking_count' => $bookingCount,
+                    'public_holiday_days' => count(array_filter($days, static fn (array $day): bool => (int) $day['holiday_reduction_minutes'] > 0)),
                     'period_start' => $from, 'period_end' => $to, 'as_of_date' => $asOf, 'leave_year' => $year,
                     'vacation_taken_days' => count($paid), 'vacation_unpaid_days' => count($unpaid), 'sick_days' => count($sick),
                     'credited_absence_minutes' => array_sum($credits),
