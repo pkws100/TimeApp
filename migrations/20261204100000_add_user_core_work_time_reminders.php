@@ -24,15 +24,6 @@ final class AddUserCoreWorkTimeReminders extends AbstractMigration
 
     public function down(): void
     {
-        $users = $this->table('users');
-        $existingColumns = array_filter(self::COLUMNS, static fn (string $column): bool => $users->hasColumn($column));
-        if ($existingColumns === []) {
-            return;
-        }
-
-        foreach ($existingColumns as $column) {
-            $users->removeColumn($column);
-        }
-        $users->update();
+        throw new RuntimeException('Gespeicherte Kernarbeitszeit-Erinnerungen dürfen nicht durch eine Rückmigration entfernt werden.');
     }
 }

@@ -111,11 +111,13 @@ final class PersonnelComplianceDatabaseTest extends TestCase
             self::assertSame($rows, $this->connection->fetchAll('SELECT * FROM ' . $table . ' ORDER BY id'));
         }
         self::assertSame($oldHistory, $this->connection->fetchAll($historySql));
-        $upgradedUsers=$this->connection->fetchAll('SELECT * FROM users');
+        $upgradedUsers = $this->connection->fetchAll('SELECT * FROM users');
         foreach ($upgradedUsers as &$upgradedUser) {
-            self::assertArrayHasKey('employment_start_date',$upgradedUser);
-            self::assertNull($upgradedUser['employment_start_date']);
-            unset($upgradedUser['employment_start_date']);
+            foreach (['employment_start_date', 'core_start_reminder_minutes', 'core_end_reminder_minutes'] as $column) {
+                self::assertArrayHasKey($column, $upgradedUser);
+                self::assertNull($upgradedUser[$column]);
+                unset($upgradedUser[$column]);
+            }
         }
         unset($upgradedUser);
         self::assertSame($oldUsers, $upgradedUsers);
