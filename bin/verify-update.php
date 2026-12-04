@@ -79,6 +79,8 @@ $requiredUserColumns = [
     'workdays_mask',
     'vacation_days_year',
     'vacation_carryover_days',
+    'core_start_reminder_minutes',
+    'core_end_reminder_minutes',
 ];
 
 if ($connection->tableExists('users')) {

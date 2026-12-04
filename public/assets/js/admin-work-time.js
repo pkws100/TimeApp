@@ -39,22 +39,26 @@
                 fields.disabled = !overrides.checked;
             });
         }
+        const template = form.querySelector('[data-worktime-template]');
+        if (template) {
+            const fillTemplate = function () {
+                const data = template.selectedOptions[0]?.dataset.template;
+                const selected = data ? JSON.parse(data) : null;
+                const name = form.elements.namedItem('name');
+                const description = form.elements.namedItem('description');
+                name.value = selected?.name ?? '';
+                description.value = selected?.description ?? '';
+                name.readOnly = description.readOnly = selected !== null;
+                applyPolicy(form, selected?.policy);
+            };
+            template.addEventListener('change', fillTemplate);
+            fillTemplate();
+        }
         const version = form.querySelector('[data-worktime-version]');
         if (version) {
             version.addEventListener('change', function () {
-                const selected = version.selectedOptions[0];
-                if (!selected || !selected.dataset.policy) return;
-                const policy = JSON.parse(selected.dataset.policy);
-                for (let day = 1; day <= 7; day += 1) {
-                    form.elements['window_' + day].value = (policy.windows[day] || []).map((window) => window.start + '-' + window.end).join(', ');
-                }
-                ['early_check_in_mode', 'checkout_delay_minutes', 'outside_window_delay_minutes'].forEach((key) => {
-                    if (policy[key] !== undefined) form.elements[key].value = policy[key];
-                });
-                form.elements.checkout_mode.value = policy.checkout_mode ?? (policy.checkout_proposals_enabled ? 'automatic' : 'manual');
-                ['outside_window_notifications_enabled', 'notify_employee_push', 'notify_employee_sms', 'notify_supervisor_push', 'notify_supervisor_sms'].forEach((key) => {
-                    form.elements[key].checked = !!policy[key];
-                });
+                const data = version.selectedOptions[0]?.dataset.policy;
+                if (data) applyPolicy(form, JSON.parse(data));
             });
         }
         if (confirm) {
@@ -124,6 +128,29 @@
             }
         });
     });
+
+    function applyPolicy(form, policy) {
+        for (let day = 1; day <= 7; day += 1) {
+            const field = form.elements['window_' + day];
+            field.value = policy?.windows
+                ? (policy.windows[day] ?? []).map((window) => window.start + '-' + window.end).join(', ')
+                : field.defaultValue;
+        }
+        const earlyMode = form.elements.early_check_in_mode;
+        const checkoutMode = form.elements.checkout_mode;
+        earlyMode.value = policy?.early_check_in_mode ?? earlyMode.options[0].value;
+        checkoutMode.value = policy
+            ? policy.checkout_mode ?? (policy.checkout_proposals_enabled ? 'automatic' : 'manual')
+            : checkoutMode.options[0].value;
+        for (const key of ['checkout_delay_minutes', 'outside_window_delay_minutes']) {
+            const field = form.elements[key];
+            field.value = policy?.[key] ?? field.defaultValue;
+        }
+        for (const key of ['outside_window_notifications_enabled', 'notify_employee_push', 'notify_employee_sms', 'notify_supervisor_push', 'notify_supervisor_sms']) {
+            const field = form.elements[key];
+            field.checked = policy ? Boolean(policy[key]) : field.defaultChecked;
+        }
+    }
 
     function minutes(value) {
         return value === null || value === undefined ? 'klärungsbedürftig' : value + ' Min.';

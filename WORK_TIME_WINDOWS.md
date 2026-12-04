@@ -43,7 +43,10 @@ abschliessend ueber arbeitsrechtliche oder Verguetungsansprueche.
 ## Admin, Rechte und Historie
 
 `/admin/work-time`: Vorlagen, unveraenderliche Revisionen, Wochenfenster,
-individuelle Regeln und Mitarbeiterzuordnungen. Die serverseitige Vorschau zeigt
+individuelle Regeln und Mitarbeiterzuordnungen. Die Vorlagenauswahl zeigt die
+jüngste Revision im Formular. Speichern nach erneuter Vorschau legt eine neue
+Revision an. Mitarbeiterzuordnungen verwenden weiterhin ihre gewählte Version.
+Die serverseitige Vorschau zeigt
 den bisherigen und den vorgeschlagenen Regelstand, betroffene Buchungen und
 Arbeitstage, Regelkonflikte sowie Abschlussstatus. Das Prueftoken bindet Akteur,
 Eingaben und Quellstand. Rueckwirkung braucht Begruendung und Bestaetigung.
@@ -242,6 +245,19 @@ mit Backoff; insgesamt sind maximal fuenf Versuche moeglich. Unklare Ergebnisse,
 Teilannahmen und beim Prozessabbruch verbliebenes `sending` werden `uncertain`
 und nicht automatisch oder manuell erneut versendet. Netzwerkzugriffe finden
 ausserhalb des Accounting-Locks statt.
+
+Im Mitarbeiterprofil können Berechtigte Erinnerungen bei fehlendem Arbeitsbeginn
+und weiterlaufender Arbeitsbuchung nach Kernarbeitsende separat aktivieren. Beide
+Verzögerungen sind mit 30 Minuten vorbelegt. Sobald eine Option aktiv ist, verwendet
+der Mitarbeiter die individuelle Erinnerung. Ohne gültige Zuordnung ruht sie.
+Der Push-Hauptschalter gilt auch für diese Erinnerungen. Der Schalter, die Uhrzeit
+und die Wochentage der globalen Fehlbuchungserinnerung gelten für deren Empfänger.
+
+Der Minutenworker prüft den ersten Beginn und das letzte Ende des zugeordneten
+Arbeitstags in Europe/Berlin. Nachtfenster gehören zum Starttag. Einchecken,
+Abwesenheit und beendete Arbeitsbuchungen werden anhand des Serverstands
+berücksichtigt. Für automatisch ausgecheckte Einsätze entsteht keine zusätzliche
+End-Erinnerung. Der Worker prüft die Voraussetzungen vor dem Versand erneut.
 
 `/admin/work-time/notifications` bietet Ereignis, Mitarbeiter, Empfaenger, Kanal,
 Zeitpunkt, Versuche, sichere Fehlertexte und Historie. Berechtigte, zustaendige Personen

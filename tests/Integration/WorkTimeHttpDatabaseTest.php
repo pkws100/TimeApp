@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Integration;
 
+use App\Domain\WorkTime\WorkTimePolicyService;
 use App\Http\Request;
 use App\Http\Response;
 use App\Http\Router;
@@ -45,10 +46,53 @@ final class WorkTimeHttpDatabaseTest extends MariaDbTestCase
             self::assertStringContainsString('error=', $this->call($router, 'POST', '/admin/work-time/templates', $changed)->headers()['Location']);
             self::assertSame(0, (int) $this->connection()->fetchColumn('SELECT COUNT(*) FROM work_time_policy_templates'));
             $payload['preview_token'] = $preview['preview_token'];
-            self::assertSame('/admin/work-time?saved=1', $this->call($router, 'POST', '/admin/work-time/templates', $payload)->headers()['Location']);
+            $location = $this->call($router, 'POST', '/admin/work-time/templates', $payload)->headers()['Location'];
+            $templateId = (int) $this->connection()->fetchColumn('SELECT id FROM work_time_policy_templates');
+            self::assertSame('/admin/work-time?saved=1&template_id=' . $templateId, $location);
             self::assertSame(1, (int) $this->connection()->fetchColumn('SELECT COUNT(*) FROM work_time_policy_templates'));
             self::assertSame(1, (int) $this->connection()->fetchColumn('SELECT COUNT(*) FROM work_time_policy_versions'));
             self::assertSame(0, (int) $this->connection()->fetchColumn('SELECT COUNT(*) FROM timesheets'));
+        });
+    }
+
+    public function testSavingARevisionReopensTheTemplateAndPreservesExistingAssignments(): void
+    {
+        $admin = $this->createUser();
+        $employee = $this->createUser();
+        $this->grant($admin, 'administrator');
+        $policies = new WorkTimePolicyService($this->connection(), true);
+        $template = $policies->createTemplate(['name' => 'Spätschicht', 'description' => 'Beginn mittags'], $admin);
+        $assignment = $policies->assign([
+            'user_id' => $employee,
+            'policy_version_id' => $template['version']['id'],
+            'effective_from' => (new \DateTimeImmutable('tomorrow', new \DateTimeZone('Europe/Berlin')))->format('Y-m-d'),
+        ], $admin);
+
+        $this->withRouter(function (Router $router) use ($admin, $policies, $template, $assignment): void {
+            $_SESSION['auth']['user_id'] = $admin;
+            $this->call($router, 'GET', '/admin/work-time');
+            $payload = array_replace($this->policyForm(), [
+                'template_id' => $template['id'],
+                'name' => $template['name'],
+                'description' => $template['description'],
+                'window_1' => '12:00-20:00',
+                'csrf_token' => $_SESSION['_csrf_token'],
+            ]);
+            $preview = $this->json($this->call($router, 'POST', '/admin/work-time/preview', $payload));
+            $save = $this->call($router, 'POST', '/admin/work-time/templates', $payload + ['preview_token' => $preview['preview_token']]);
+            self::assertSame('/admin/work-time?saved=1&template_id=' . $template['id'], $save->headers()['Location']);
+            $html = $this->body($router->dispatch(new Request('GET', '/admin/work-time', ['template_id' => $template['id']], [], [], [], [])));
+            self::assertStringContainsString('<option value="' . $template['id'] . '" selected data-template="', $html);
+            self::assertStringContainsString('Spätschicht · Revision 2</option>', $html);
+            self::assertStringContainsString('&quot;start&quot;:&quot;12:00&quot;,&quot;end&quot;:&quot;20:00&quot;', $html);
+
+            [$latest, $original] = $policies->listTemplates()[0]['versions'];
+            self::assertSame([['start' => '12:00', 'end' => '20:00']], $latest['policy']['windows'][1]);
+            self::assertSame($template['version']['policy'], $original['policy']);
+            self::assertSame($original['id'], (int) $this->connection()->fetchColumn(
+                'SELECT policy_version_id FROM employee_work_time_assignments WHERE id = :id',
+                ['id' => $assignment['id']],
+            ));
         });
     }
 

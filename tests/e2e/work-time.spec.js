@@ -9,11 +9,43 @@ const projectRoot = path.join(__dirname, '../..');
 const appShell = execFileSync('php', ['-r',
   'require "bootstrap/autoload.php"; echo (new \\App\\Presentation\\App\\AppView("Arbeitszeit Test"))->render("/app/heute", ["app_name"=>"Arbeitszeit Test"]);'
 ], { cwd: projectRoot, encoding: 'utf8' });
-const adminForm = execFileSync('php', ['-r',
-  'require "bootstrap/autoload.php"; $r=new ReflectionClass(\\App\\Http\\Controllers\\AdminWorkTimeController::class); $c=$r->newInstanceWithoutConstructor(); '
-  + 'echo "<form data-worktime-form><input name=csrf_token value=test-token><input name=preview_token>"; '
-  + 'echo $r->getMethod("ruleFields")->invoke($c), $r->getMethod("exampleFields")->invoke($c), "</form>";'
-], { cwd: projectRoot, encoding: 'utf8' });
+const template = {
+  id: 7,
+  name: 'Spätschicht & "Abend"',
+  description: 'Beginn um Mittag\nWechsel <nach Bedarf>',
+  is_active: true,
+  versions: [{
+    revision: 2,
+    policy: {
+      windows: {
+        1: [{ start: '12:00', end: '15:00' }, { start: '16:00', end: '20:00' }],
+        2: [],
+        3: [{ start: '12:30', end: '19:00' }],
+        4: [],
+        5: [{ start: '13:00', end: '20:00' }],
+        6: [],
+        7: [{ start: '22:00', end: '05:00' }]
+      },
+      early_check_in_mode: 'presence_only',
+      checkout_mode: 'manual',
+      checkout_delay_minutes: 20,
+      outside_window_delay_minutes: 12,
+      outside_window_notifications_enabled: true,
+      notify_employee_push: true,
+      notify_employee_sms: false,
+      notify_supervisor_push: true,
+      notify_supervisor_sms: false
+    }
+  }, { revision: 1, policy: { windows: { 1: [{ start: '08:00', end: '16:00' }] } } }]
+};
+
+function renderTemplateForm(selectedId = 0) {
+  return execFileSync('php', ['-r',
+    'require "bootstrap/autoload.php"; $r = new ReflectionClass(\\App\\Http\\Controllers\\AdminWorkTimeController::class); '
+    + 'echo $r->getMethod("templateForm")->invoke($r->newInstanceWithoutConstructor(), json_decode($argv[1], true), (int) $argv[2], "test-token");',
+    JSON.stringify([template]), String(selectedId)
+  ], { cwd: projectRoot, encoding: 'utf8' });
+}
 
 async function mockWorkTimeApp(page, options = {}) {
   const app = {
@@ -535,13 +567,14 @@ test('a superseded status response cannot resurrect a proposal after navigation'
   expect(app.mutations).toEqual([]);
 });
 
-test('admin preview ignores a superseded response and invalidates approval after edits', async ({ page }) => {
+test('work-time template loads the latest revision and supersedes an earlier preview', async ({ page }) => {
   let release;
   let requested = 0;
   const pending = new Promise((resolve) => { release = resolve; });
   await page.route('**/*', async (route) => {
-    const pathname = new URL(route.request().url()).pathname;
-    if (pathname === '/admin/work-time') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<meta charset="utf-8">' + adminForm + '<script src="/assets/js/admin-work-time.js"></script>' });
+    const url = new URL(route.request().url());
+    const pathname = url.pathname;
+    if (pathname === '/admin/work-time') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<meta charset="utf-8">' + renderTemplateForm(Number(url.searchParams.get('template_id'))) + '<script src="/assets/js/admin-work-time.js"></script>' });
     if (pathname === '/assets/js/admin-work-time.js') return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync(path.join(projectRoot, 'public/assets/js/admin-work-time.js')) });
     if (pathname === '/admin/work-time/preview') {
       requested += 1;
@@ -551,20 +584,53 @@ test('admin preview ignores a superseded response and invalidates approval after
     return route.fulfill({ status: 204, body: '' });
   });
   await page.goto('/admin/work-time');
+  const field = (name) => page.locator(`[name="${name}"]`);
+  const selector = field('template_id');
+  await expect(field('checkout_mode')).toHaveValue('automatic');
+  await field('example_start').fill('09:30');
+  await expect(selector.locator('option[value="7"]')).toHaveText(template.name + ' · Revision 2');
   await page.locator('[data-worktime-preview]').click();
   await expect.poll(() => requested).toBe(1);
-  await page.locator('[name="window_1"]').fill('09:00-16:00');
+  await selector.selectOption('7');
   release();
+  await expect(field('name')).toHaveValue(template.name);
+  await expect(field('description')).toHaveValue(template.description);
+  await expect(field('name')).not.toBeEditable();
+  await expect(field('description')).not.toBeEditable();
+  const windows = ['12:00-15:00, 16:00-20:00', '', '12:30-19:00', '', '13:00-20:00', '', '22:00-05:00'];
+  for (const [index, window] of windows.entries()) {
+    await expect(field('window_' + (index + 1))).toHaveValue(window);
+  }
+  await expect(field('early_check_in_mode')).toHaveValue('presence_only');
+  await expect(field('checkout_mode')).toHaveValue('manual');
+  await expect(field('checkout_delay_minutes')).toHaveValue('20');
+  await expect(field('outside_window_delay_minutes')).toHaveValue('12');
+  for (const name of ['outside_window_notifications_enabled', 'notify_employee_push', 'notify_supervisor_push']) {
+    await expect(field(name)).toBeChecked();
+  }
+  for (const name of ['notify_employee_sms', 'notify_supervisor_sms']) {
+    await expect(field(name)).not.toBeChecked();
+  }
   await expect(page.locator('[data-worktime-save]')).toBeDisabled();
-  await expect(page.locator('[name="preview_token"]')).toHaveValue('');
+  await expect(field('preview_token')).toHaveValue('');
   await page.locator('[data-worktime-preview]').click();
   await expect(page.locator('[data-worktime-save]')).toBeEnabled();
   await expect(page.locator('[data-worktime-result]')).toContainText('Offene Außenzeit: 53 Min.');
-  const mode = page.locator('[name="checkout_mode"]');
-  await expect(mode).toHaveValue('automatic');
-  await mode.selectOption('proposal');
+  await selector.selectOption('');
+  await expect(field('name')).toBeEditable();
+  await expect(field('name')).toHaveValue('');
+  await expect(field('description')).toHaveValue('');
+  await expect(field('window_1')).toHaveValue('08:00-16:00');
+  await expect(field('window_7')).toHaveValue('');
+  await expect(field('checkout_mode')).toHaveValue('automatic');
+  await expect(field('notify_employee_push')).not.toBeChecked();
+  await expect(field('example_start')).toHaveValue('09:30');
   await expect(page.locator('[data-worktime-save]')).toBeDisabled();
-  await expect(page.locator('[name="preview_token"]')).toHaveValue('');
+  await expect(field('preview_token')).toHaveValue('');
+
+  await page.goto('/admin/work-time?saved=1&template_id=7');
+  await expect(selector).toHaveValue('7');
+  await expect(field('window_1')).toHaveValue(windows[0]);
 });
 
 test('a saved historical assignment retains edits entered while the request was pending', async ({ page }) => {

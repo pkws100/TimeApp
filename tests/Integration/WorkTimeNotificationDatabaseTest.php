@@ -8,6 +8,7 @@ use App\Domain\Settings\CompanySettingsService;
 use App\Domain\Auth\AuthService;
 use App\Domain\Auth\CsrfService;
 use App\Domain\Push\PushSender;
+use App\Domain\Push\PushSettingsService;
 use App\Domain\Push\PushSubscriptionService;
 use App\Domain\Users\PermissionMatrix;
 use App\Domain\Users\UserService;
@@ -16,6 +17,7 @@ use App\Domain\Timesheets\TimesheetCalculator;
 use App\Domain\Timesheets\WorkdayStateCalculator;
 use App\Domain\WorkTime\MockSmsProvider;
 use App\Domain\WorkTime\SmsProvider;
+use App\Domain\WorkTime\WorkTimeCoreReminderService;
 use App\Domain\WorkTime\WorkTimeEventService;
 use App\Domain\WorkTime\WorkTimeNotificationService;
 use App\Domain\WorkTime\WorkTimePolicyService;
@@ -31,6 +33,64 @@ use Tests\Support\MariaDbTestCase;
 
 final class WorkTimeNotificationDatabaseTest extends MariaDbTestCase
 {
+    public function testIndividualReminderJobsAreDryRunSafeAndSendOnceAtEachThreshold(): void
+    {
+        $pushes = [];
+        [$employee, $events, , $date] = $this->coreReminderFixture('manual', static function (int $recipient, array $message) use (&$pushes): array {
+            $pushes[] = [$recipient, $message['type']];
+            return ['ok' => true];
+        });
+        self::assertSame(0, $events->process(false, $this->at($date . ' 12:29:59'))['sent']);
+        self::assertSame(1, $events->process(true, $this->at($date . ' 12:30'))['core_reminders_queued']);
+        self::assertSame([], $events->notifications()->list($employee));
+        self::assertSame([], $pushes);
+        self::assertSame(1, $events->process(false, $this->at($date . ' 12:30'))['sent']);
+        self::assertSame(0, $events->process(false, $this->at($date . ' 12:31'))['sent']);
+        $entry = $this->insertEntry($employee, $date, '13:00');
+        self::assertSame(0, $events->process(false, $this->at($date . ' 16:29:59'))['sent']);
+        self::assertSame(1, $events->process(false, $this->at($date . ' 16:30'))['sent']);
+        self::assertSame(0, $events->process(false, $this->at($date . ' 16:31'))['sent']);
+        self::assertSame([
+            [$employee, WorkTimeCoreReminderService::START],
+            [$employee, WorkTimeCoreReminderService::END],
+        ], $pushes);
+
+        [$end, $start] = $events->notifications()->list($employee);
+        self::assertSame($date, $start['work_date']);
+        self::assertNull($start['timesheet_id']);
+        self::assertSame((int) $entry['id'], (int) $end['timesheet_id']);
+        self::assertNull($this->entry((int) $entry['id'])['end_time']);
+    }
+
+    public function testQueuedStartIsCancelledAfterSynchronizationBeforeDispatch(): void
+    {
+        [$employee, $events, $reminders, $date] = $this->coreReminderFixture('manual', static function (): array {
+            self::fail('A synchronized booking must cancel the reminder.');
+        });
+        $at = $this->at($date . ' 12:30');
+        self::assertSame(1, $events->notifications()->queueCoreReminder($reminders->due($at)[0]));
+        $this->insertEntry($employee, $date, '12:03');
+        $summary = $events->notifications()->dispatch($at);
+        self::assertSame(1, $summary['cancelled']);
+        self::assertSame(0, $summary['attempted']);
+    }
+
+    public function testAutomaticCheckoutTakesPrecedenceOverAnEndReminder(): void
+    {
+        [$employee, $events, , $date] = $this->coreReminderFixture('automatic', static fn (): array => ['ok' => true]);
+        $entry = $this->insertEntry($employee, $date, '12:00');
+        $at = $this->at($date . ' 16:30');
+        $preview = $events->process(true, $at);
+        self::assertSame(1, $preview['automatic_checkouts']);
+        self::assertSame(0, $preview['core_reminders_queued']);
+
+        $summary = $events->process(false, $at);
+        self::assertSame(1, $summary['automatic_checkouts']);
+        self::assertSame(0, $summary['core_reminders_queued']);
+        self::assertSame('16:00:00', $this->entry((int) $entry['id'])['end_time']);
+        self::assertSame([WorkTimeNotificationService::AUTOMATIC_CHECKOUT], array_column($events->notifications()->list($employee), 'event_type'));
+    }
+
     public function testLateStartsAtEndOneMinuteAndOneHourLaterNotifyOnlyAfterTheirOwnDelay(): void
     {
         $calls = [];
@@ -363,7 +423,34 @@ final class WorkTimeNotificationDatabaseTest extends MariaDbTestCase
         self::assertStringNotContainsString('zugestellt', $html);
     }
 
-    private function fixture(array $policy = [], ?callable $sender = null, string $start = '17:00', ?string $date = null, ?MockSmsProvider $sms = null): array
+    private function coreReminderFixture(string $checkoutMode, callable $sender): array
+    {
+        $date = '2026-05-12';
+        [$employee, $policies] = $this->fixture([
+            'windows' => [2 => [['start' => '12:00', 'end' => '16:00']]],
+            'outside_window_notifications_enabled' => false,
+            'checkout_mode' => $checkoutMode,
+        ], start: null, date: $date);
+        $connection = $this->connection();
+        $connection->execute('UPDATE users SET core_start_reminder_minutes = 30, core_end_reminder_minutes = 30 WHERE id = :id', ['id' => $employee]);
+        $connection->execute('INSERT INTO roles (slug, name, created_at, updated_at) VALUES ("core-reminder-test", "Test", NOW(), NOW())');
+        $role = $connection->lastInsertId();
+        $connection->execute('INSERT INTO permissions (code, label, scope, created_at) VALUES ("push.receive", "Push empfangen", "app", NOW())');
+        $connection->execute('INSERT INTO role_permissions (role_id, permission_id) VALUES (:role, :permission)', ['role' => $role, 'permission' => $connection->lastInsertId()]);
+        $connection->execute('INSERT INTO user_roles (user_id, role_id) VALUES (:user, :role)', ['user' => $employee, 'role' => $role]);
+        $connection->execute(
+            'INSERT INTO push_subscriptions (user_id, endpoint_hash, endpoint, public_key, auth_token, content_encoding, is_enabled, permission_status, created_at, updated_at)
+             VALUES (:user, :hash, "https://example.test/push", "test", "test", "aes128gcm", 1, "granted", NOW(), NOW())',
+            ['user' => $employee, 'hash' => hash('sha256', 'https://example.test/push')],
+        );
+        $settings = new PushSettingsService($connection, []);
+        $settings->save(['enabled' => '1', 'reminder_enabled' => '0']);
+        $reminders = new WorkTimeCoreReminderService($connection, $policies, $settings);
+        $sync = new AppTimesheetSyncService($connection, new TimesheetCalculator(), new CompanySettingsService($connection, []), new WorkdayStateCalculator());
+        return [$employee, new WorkTimeEventService($connection, $policies, $sync, $sender, coreReminders: $reminders), $reminders, $date];
+    }
+
+    private function fixture(array $policy = [], ?callable $sender = null, ?string $start = '17:00', ?string $date = null, ?MockSmsProvider $sms = null): array
     {
         $user = $this->createUser();
         $this->connection()->execute('UPDATE users SET phone = "+491701234567" WHERE id = :id', ['id' => $user]);
@@ -373,7 +460,7 @@ final class WorkTimeNotificationDatabaseTest extends MariaDbTestCase
         $date ??= $this->at('yesterday')->format('Y-m-d');
         $assignmentDate = $this->at($date)->modify('-1 day')->format('Y-m-d');
         $this->connection()->execute('UPDATE employee_work_time_assignments SET effective_from = :date_from WHERE id = :id', ['date_from' => $assignmentDate, 'id' => $assignment['id']]);
-        $entry = $this->insertEntry($user, $date, $start);
+        $entry = $start === null ? null : $this->insertEntry($user, $date, $start);
         $sync = new AppTimesheetSyncService($this->connection(), new TimesheetCalculator(), new CompanySettingsService($this->connection(), []), new WorkdayStateCalculator());
         $events = new WorkTimeEventService($this->connection(), $policies, $sync, $sender, $sms);
         return [$user, $policies, $events, $date, $entry];

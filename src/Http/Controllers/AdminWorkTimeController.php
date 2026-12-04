@@ -63,15 +63,11 @@ final class AdminWorkTimeController
         if ($this->auth->hasPermission('work_time_notifications.manage')) {
             $content .= '<p><a class="button button-secondary" href="/admin/work-time/notifications">Versandübersicht und berechtigte Wiederholungen</a></p>';
         }
-        $templateOptions = '<option value="">Neue Vorlage</option>';
         $versionOptions = '<option value="">Bitte Regelversion wählen</option>';
         $templateRows = '';
         foreach ($templates as $template) {
             $archive = !empty($template['is_active']) && $this->auth->hasPermission('work_time_policies.manage')
                 ? '<form method="post" action="/admin/work-time/templates/' . (int) $template['id'] . '/archive"><input type="hidden" name="csrf_token" value="' . $csrf . '"><button class="button button-secondary">Vorlage archivieren</button></form>' : '';
-            if (!empty($template['is_active'])) {
-                $templateOptions .= '<option value="' . (int) $template['id'] . '">' . $this->e((string) $template['name']) . ' – neue Revision</option>';
-            }
             foreach ($template['versions'] ?? [] as $version) {
                 $policy = $version['policy'] ?? [];
                 if (!empty($template['is_active'])) {
@@ -84,8 +80,7 @@ final class AdminWorkTimeController
             }
         }
         if ($this->auth->hasPermission('work_time_policies.manage')) {
-            $content .= '<section class="card stack"><h2>Arbeitszeitvorlage / neue Revision</h2><form method="post" action="/admin/work-time/templates" class="form-grid" data-worktime-form><input type="hidden" name="csrf_token" value="' . $csrf . '"><input type="hidden" name="intent" value="template"><input type="hidden" name="preview_token"><label><span>Vorlage</span><select name="template_id">' . $templateOptions . '</select></label><label><span>Name für neue Vorlage</span><input name="name" maxlength="160"></label><label class="full-span"><span>Beschreibung</span><textarea name="description"></textarea></label>' . $this->ruleFields()
-                . $this->exampleFields() . '</form></section>';
+            $content .= $this->templateForm($templates, (int) $request->query('template_id', 0), $csrf);
             $userOptions = $this->userOptions($users, (int) $request->query('user_id', 0));
             $supervisors = '';
             if ($this->access->isAdministrator($actor)) {
@@ -167,12 +162,14 @@ final class AdminWorkTimeController
             if (!hash_equals($this->previewToken($payload), (string) $request->input('preview_token', ''))) {
                 throw new InvalidArgumentException('Bitte die Regel mit einer Beispielbuchung prüfen, bevor Sie speichern.');
             }
-            if ($payload['template_id'] > 0) {
-                $this->policies->addVersion($payload['template_id'], $payload['policy'], (int) $actor['id']);
+            $templateId = $payload['template_id'];
+            if ($templateId > 0) {
+                $this->policies->addVersion($templateId, $payload['policy'], (int) $actor['id']);
             } else {
-                $this->policies->createTemplate($payload, (int) $actor['id']);
+                $template = $this->policies->createTemplate($payload, (int) $actor['id']);
+                $templateId = $template['id'];
             }
-            return Response::redirect('/admin/work-time?saved=1');
+            return Response::redirect('/admin/work-time?saved=1&template_id=' . $templateId);
         } catch (InvalidArgumentException $exception) {
             return $assignment ? $this->assignmentFormError($request, $exception->getMessage()) : $this->error($exception->getMessage());
         }
@@ -597,6 +594,34 @@ final class AdminWorkTimeController
             $example['break_intervals'] = [];
         }
         return $example;
+    }
+
+    private function templateForm(array $templates, int $selectedId, string $csrf): string
+    {
+        $options = '<option value="">Neue Vorlage</option>';
+        foreach ($templates as $template) {
+            $version = $template['versions'][0] ?? null;
+            if (empty($template['is_active']) || $version === null) {
+                continue;
+            }
+            $id = (int) $template['id'];
+            $data = $this->e(json_encode([
+                'name' => (string) $template['name'],
+                'description' => (string) ($template['description'] ?? ''),
+                'policy' => $version['policy'],
+            ], JSON_THROW_ON_ERROR));
+            $label = $this->e((string) $template['name']) . ' · Revision ' . (int) $version['revision'];
+            $options .= '<option value="' . $id . '"' . ($id === $selectedId ? ' selected' : '')
+                . ' data-template="' . $data . '">' . $label . '</option>';
+        }
+
+        return '<section class="card stack"><h2>Arbeitszeitvorlage / neue Revision</h2>'
+            . '<form method="post" action="/admin/work-time/templates" class="form-grid" data-worktime-form>'
+            . '<input type="hidden" name="csrf_token" value="' . $csrf . '"><input type="hidden" name="intent" value="template"><input type="hidden" name="preview_token">'
+            . '<label><span>Vorlage</span><select name="template_id" data-worktime-template>' . $options . '</select></label>'
+            . '<label><span>Vorlagenname</span><input name="name" maxlength="150"></label>'
+            . '<label class="full-span"><span>Beschreibung</span><textarea name="description"></textarea></label>'
+            . $this->ruleFields() . $this->exampleFields() . '</form></section>';
     }
 
     private function ruleFields(): string

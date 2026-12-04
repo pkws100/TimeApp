@@ -22,8 +22,13 @@ final class WorkTimeNotificationService
     private ?Closure $pushSender;
     private SmsProvider $smsProvider;
 
-    public function __construct(private DatabaseConnection $connection, private WorkTimePolicyService $policies, ?callable $pushSender = null, ?SmsProvider $smsProvider = null)
-    {
+    public function __construct(
+        private DatabaseConnection $connection,
+        private WorkTimePolicyService $policies,
+        ?callable $pushSender = null,
+        ?SmsProvider $smsProvider = null,
+        private ?WorkTimeCoreReminderService $coreReminders = null,
+    ) {
         $this->pushSender = $pushSender === null ? null : Closure::fromCallable($pushSender);
         $this->smsProvider = $smsProvider ?? new MockSmsProvider();
     }
@@ -82,11 +87,71 @@ final class WorkTimeNotificationService
         return $count;
     }
 
+    public function queueCoreReminder(array $candidate, bool $dryRun = false): int
+    {
+        if (!$this->policies->enabled()) {
+            return 0;
+        }
+        $type = $candidate['type'];
+        $start = $type === WorkTimeCoreReminderService::START;
+        if (!$start && $type !== WorkTimeCoreReminderService::END) {
+            throw new InvalidArgumentException('Unbekannte Kernarbeitszeit-Erinnerung.');
+        }
+
+        $employee = $candidate['employee_user_id'];
+        $key = ($start ? 'core-start:' : 'core-end:') . $candidate['work_date'] . ':' . $employee;
+        $payload = $candidate + [
+            'title' => $start ? 'Arbeitsbeginn fehlt' : 'Arbeitsbuchung noch offen',
+            'body' => $start
+                ? 'Ihre Kernarbeitszeit hat begonnen. Bitte erfassen Sie Ihren tatsächlichen Arbeitsbeginn.'
+                : 'Ihre Kernarbeitszeit ist zu Ende und Ihre Arbeitsbuchung läuft noch. Bitte prüfen Sie Ihre Zeiterfassung.',
+            'url' => '/app/zeiten',
+            'tag' => 'work-time-' . substr(hash('sha256', $key), 0, 24),
+        ];
+        $json = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        $lookup = 'SELECT id, status, attempts, payload_json FROM work_time_notification_events
+                   WHERE event_key = :event_key AND recipient_user_id = :recipient AND channel = "push"';
+        $identity = ['event_key' => $key, 'recipient' => $employee];
+
+        $queue = function () use ($lookup, $identity, $candidate, $employee, $type, $payload, $json, $dryRun): int {
+            $existing = $this->connection->fetchOne($lookup . ($dryRun ? '' : ' FOR UPDATE'), $identity);
+            if ($existing !== null && ((int) $existing['attempts'] !== 0
+                || !in_array($existing['status'], ['waiting', 'cancelled'], true)
+                || ($existing['status'] === 'waiting' && json_decode($existing['payload_json'], true, 32, JSON_THROW_ON_ERROR) === $payload))) {
+                return 0;
+            }
+            if ($dryRun) {
+                return 1;
+            }
+
+            $values = ['timesheet' => $candidate['timesheet_id'], 'version' => $candidate['policy_version_id'], 'payload' => $json];
+            if ($existing === null) {
+                $this->connection->execute(
+                    'INSERT INTO work_time_notification_events
+                     (event_key, recipient_user_id, employee_user_id, timesheet_id, policy_version_id, event_type, channel, status, payload_json, created_at, updated_at)
+                     VALUES (:event_key, :recipient, :employee, :timesheet, :version, :type, "push", "waiting", :payload, NOW(), NOW())',
+                    $identity + $values + ['employee' => $employee, 'type' => $type],
+                );
+                $this->history($this->connection->lastInsertId(), 'queued', null, 'waiting');
+            } else {
+                $this->connection->execute(
+                    'UPDATE work_time_notification_events SET timesheet_id = :timesheet, policy_version_id = :version,
+                     payload_json = :payload, status = "waiting", error_message = NULL, updated_at = NOW() WHERE id = :id',
+                    $values + ['id' => $existing['id']],
+                );
+                $this->history((int) $existing['id'], 'rescheduled', $existing['status'], 'waiting');
+            }
+            return 1;
+        };
+        return $dryRun ? $queue() : $this->connection->transaction($queue);
+    }
+
     public function dispatch(?DateTimeImmutable $now = null, int $limit = 100): array
     {
         $summary = ['provider_accepted' => 0, 'failed' => 0, 'not_configured' => 0, 'uncertain' => 0, 'cancelled' => 0, 'test_simulated' => 0, 'attempted' => 0, 'locked' => false];
         if (!$this->policies->enabled()) { return $summary; }
-        $now = $this->now($now);
+        $fixedTime = $now;
+        $now = $this->now($fixedTime);
         $lock = 'work-time-notifications:' . substr(hash('sha256', (string) $this->connection->fetchColumn('SELECT DATABASE()')), 0, 16);
         if ((int) $this->connection->fetchColumn('SELECT GET_LOCK(:name, 0)', ['name' => $lock]) !== 1) { $summary['locked'] = true; return $summary; }
         try {
@@ -101,11 +166,12 @@ final class WorkTimeNotificationService
             $limit = max(1, min(500, $limit));
             $events = $this->connection->fetchAll('SELECT e.* FROM work_time_notification_events e WHERE ((e.status IN ("waiting", "manual_retry_requested")) OR (e.status = "failed" AND e.retryable = 1 AND e.attempts < ' . self::AUTOMATIC_ATTEMPTS . ')) AND (e.next_attempt_at IS NULL OR e.next_attempt_at <= :now) ORDER BY e.next_attempt_at, e.id LIMIT ' . $limit, ['now' => $now->format('Y-m-d H:i:s')]);
             foreach ($events as $event) {
-                $payload = json_decode((string) $event['payload_json'], true, 32, JSON_THROW_ON_ERROR);
-                $claim = (new TimesheetWriteGuard($this->connection))->withAccountingWriteLock(function () use ($event, $payload, $now): ?array {
-                    return $this->connection->transaction(function () use ($event, $payload, $now): ?array {
+                $claim = (new TimesheetWriteGuard($this->connection))->withAccountingWriteLock(function () use ($event, $fixedTime): ?array {
+                    return $this->connection->transaction(function () use ($event, $fixedTime): ?array {
                         $current = $this->connection->fetchOne('SELECT * FROM work_time_notification_events WHERE id = :id FOR UPDATE', ['id' => $event['id']]);
                         if ($current === null || !in_array($current['status'], ['waiting', 'manual_retry_requested', 'failed'], true)) { return null; }
+                        $now = $this->now($fixedTime);
+                        $payload = json_decode((string) $current['payload_json'], true, 32, JSON_THROW_ON_ERROR);
                         $recipient = $this->connection->fetchOne('SELECT phone, employment_status, is_deleted FROM users WHERE id = :id', ['id' => $current['recipient_user_id']]);
                         if (!$this->active($current, $payload, $now, $recipient)) {
                             $this->transition((int) $event['id'], $current['status'], 'cancelled', 'Empfaenger oder fachliches Ereignis ist nicht mehr aktiv.', $now);
@@ -125,12 +191,13 @@ final class WorkTimeNotificationService
                         $attemptId = $this->connection->lastInsertId();
                         $this->connection->execute('UPDATE work_time_notification_events SET status = "sending", attempts = :attempts, retryable = 0, next_attempt_at = NULL, last_attempt_at = :attempted, updated_at = :updated WHERE id = :id', ['attempts' => $number, 'attempted' => $now->format('Y-m-d H:i:s'), 'updated' => $now->format('Y-m-d H:i:s'), 'id' => $event['id']]);
                         $this->history((int) $event['id'], 'attempt_started', $current['status'], 'sending');
-                        return ['attempt_id' => $attemptId, 'attempt_number' => $number, 'request_key' => $key, 'phone' => $recipient['phone'] ?? null];
+                        return ['attempt_id' => $attemptId, 'attempt_number' => $number, 'request_key' => $key, 'phone' => $recipient['phone'] ?? null, 'payload' => $payload];
                     });
                 });
                 if ($claim === null) { continue; }
                 if (isset($claim['terminal_status'])) { ++$summary[$claim['terminal_status']]; continue; }
                 ++$summary['attempted'];
+                $payload = $claim['payload'];
                 try {
                     if ($event['channel'] === 'sms') {
                         try { $phone = PhoneNumber::normalize((string) ($claim['phone'] ?? '')); }
@@ -152,11 +219,12 @@ final class WorkTimeNotificationService
                     default => 'Providerannahme oder Teilversand ist unklar; kein automatischer Neuversand.',
                 };
                 $providerId = isset($result['provider_message_id']) && is_scalar($result['provider_message_id']) ? mb_substr((string) $result['provider_message_id'], 0, 200) : null;
-                $this->connection->transaction(function () use ($event, $claim, $now, $status, $error, $retryable, $providerId): void {
-                    $next = $retryable ? $now->modify('+' . (30 * (4 ** ((int) $claim['attempt_number'] - 1))) . ' seconds')->format('Y-m-d H:i:s') : null;
-                    $acceptedAt = $status === 'provider_accepted' ? $now->format('Y-m-d H:i:s') : null;
-                    $this->connection->execute('UPDATE work_time_notification_attempts SET status = :status, provider_message_id = :provider, error_message = :error, accepted_at = :accepted, finished_at = :finished WHERE id = :id AND status = "sending"', ['status' => $status, 'provider' => $providerId, 'error' => $error, 'accepted' => $acceptedAt, 'finished' => $now->format('Y-m-d H:i:s'), 'id' => $claim['attempt_id']]);
-                    $this->connection->execute('UPDATE work_time_notification_events SET status = :status, provider_message_id = :provider, error_message = :error, accepted_at = :accepted, sent_at = :legacy_sent, next_attempt_at = :next, retryable = :retryable, updated_at = :updated WHERE id = :id AND status = "sending"', ['status' => $status, 'provider' => $providerId, 'error' => $error, 'accepted' => $acceptedAt, 'legacy_sent' => $acceptedAt, 'next' => $next, 'retryable' => $retryable ? 1 : 0, 'updated' => $now->format('Y-m-d H:i:s'), 'id' => $event['id']]);
+                $finishedAt = $this->now($fixedTime);
+                $this->connection->transaction(function () use ($event, $claim, $finishedAt, $status, $error, $retryable, $providerId): void {
+                    $next = $retryable ? $finishedAt->modify('+' . (30 * (4 ** ((int) $claim['attempt_number'] - 1))) . ' seconds')->format('Y-m-d H:i:s') : null;
+                    $acceptedAt = $status === 'provider_accepted' ? $finishedAt->format('Y-m-d H:i:s') : null;
+                    $this->connection->execute('UPDATE work_time_notification_attempts SET status = :status, provider_message_id = :provider, error_message = :error, accepted_at = :accepted, finished_at = :finished WHERE id = :id AND status = "sending"', ['status' => $status, 'provider' => $providerId, 'error' => $error, 'accepted' => $acceptedAt, 'finished' => $finishedAt->format('Y-m-d H:i:s'), 'id' => $claim['attempt_id']]);
+                    $this->connection->execute('UPDATE work_time_notification_events SET status = :status, provider_message_id = :provider, error_message = :error, accepted_at = :accepted, sent_at = :legacy_sent, next_attempt_at = :next, retryable = :retryable, updated_at = :updated WHERE id = :id AND status = "sending"', ['status' => $status, 'provider' => $providerId, 'error' => $error, 'accepted' => $acceptedAt, 'legacy_sent' => $acceptedAt, 'next' => $next, 'retryable' => $retryable ? 1 : 0, 'updated' => $finishedAt->format('Y-m-d H:i:s'), 'id' => $event['id']]);
                     $this->history((int) $event['id'], 'attempt_finished', 'sending', $status, $error);
                 });
                 ++$summary[$status];
@@ -168,7 +236,8 @@ final class WorkTimeNotificationService
 
     public function find(int $id): ?array
     {
-        return $this->connection->fetchOne('SELECT e.*, t.work_date, CONCAT(recipient.first_name, " ", recipient.last_name) AS recipient_name, CONCAT(employee.first_name, " ", employee.last_name) AS employee_name FROM work_time_notification_events e JOIN users recipient ON recipient.id = e.recipient_user_id LEFT JOIN users employee ON employee.id = e.employee_user_id LEFT JOIN timesheets t ON t.id = e.timesheet_id WHERE e.id = :id', ['id' => $id]);
+        $row = $this->connection->fetchOne('SELECT e.*, t.work_date, CONCAT(recipient.first_name, " ", recipient.last_name) AS recipient_name, CONCAT(employee.first_name, " ", employee.last_name) AS employee_name FROM work_time_notification_events e JOIN users recipient ON recipient.id = e.recipient_user_id LEFT JOIN users employee ON employee.id = e.employee_user_id LEFT JOIN timesheets t ON t.id = e.timesheet_id WHERE e.id = :id', ['id' => $id]);
+        return $row === null ? null : $this->withReminderWorkDate($row);
     }
 
     public function list(?int $employeeId = null, int $limit = 100): array
@@ -181,6 +250,7 @@ final class WorkTimeNotificationService
         $attempts = $this->connection->fetchAll('SELECT a.*, r.actor_user_id, r.reason AS retry_reason FROM work_time_notification_attempts a LEFT JOIN work_time_notification_retry_requests r ON r.id = a.retry_request_id WHERE a.notification_event_id IN (' . $ids . ') ORDER BY a.id');
         $history = $this->connection->fetchAll('SELECT * FROM work_time_notification_history WHERE notification_event_id IN (' . $ids . ') ORDER BY id');
         foreach ($rows as &$row) {
+            $row = $this->withReminderWorkDate($row);
             $row['attempt_history'] = array_values(array_filter($attempts, static fn (array $a): bool => (int) $a['notification_event_id'] === (int) $row['id']));
             $row['status_history'] = array_values(array_filter($history, static fn (array $a): bool => (int) $a['notification_event_id'] === (int) $row['id']));
             $row['manual_retry_allowed'] = $this->manualRetryAllowed($row);
@@ -240,6 +310,9 @@ final class WorkTimeNotificationService
     {
         if (!in_array($event['channel'], ['push', 'sms'], true)) { return false; }
         if ($recipient === null || $recipient['employment_status'] !== 'active' || (int) $recipient['is_deleted'] === 1) { return false; }
+        if (in_array($event['event_type'], [WorkTimeCoreReminderService::START, WorkTimeCoreReminderService::END], true)) {
+            return $this->coreReminders?->isCurrent($event, $payload, $now) ?? false;
+        }
         if (($event['event_type'] ?? '') === self::AUTOMATIC_CHECKOUT) {
             return $event['channel'] === 'push' && (int) $event['recipient_user_id'] === (int) $event['employee_user_id']
                 && $this->connection->fetchOne(
@@ -286,6 +359,15 @@ final class WorkTimeNotificationService
             && !empty($policy['outside_window_notifications_enabled'])
             && WorkTimeEventWindows::startedOutsideAfterWindow($policy, $previousPolicy, $startedAt)
             && $startedAt->modify('+' . (int) ($policy['outside_window_delay_minutes'] ?? 5) . ' minutes') <= $now;
+    }
+
+    private function withReminderWorkDate(array $event): array
+    {
+        if (in_array($event['event_type'], [WorkTimeCoreReminderService::START, WorkTimeCoreReminderService::END], true)) {
+            $payload = json_decode((string) $event['payload_json'], true, 32, JSON_THROW_ON_ERROR);
+            $event['work_date'] = $payload['work_date'] ?? null;
+        }
+        return $event;
     }
 
     private function transition(int $id, string $before, string $after, ?string $reason, DateTimeImmutable $now): void

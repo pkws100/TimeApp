@@ -36,9 +36,21 @@ test.describe('real revisable account workflow', () => {
     await page.goto('/admin/users/' + employeeId + '/edit');
     await page.locator('input[name="phone"]').fill('+49 123 456');
     await page.locator('input[name="target_hours_week"]').fill('0');
+    const startReminder = page.getByRole('checkbox', { name: 'Arbeitsbeginn fehlt', exact: true });
+    const startDelay = page.getByRole('spinbutton', { name: 'Minuten nach Kernarbeitsbeginn', exact: true });
+    await expect(startDelay).toBeDisabled();
+    await startReminder.check();
+    await expect(startDelay).toBeEnabled();
+    await expect(startDelay).toHaveValue('30');
+    await startDelay.fill('1441');
+    expect(await startDelay.evaluate((input) => input.validity.rangeOverflow)).toBe(true);
+    await startReminder.uncheck();
+    await expect(startDelay).toBeDisabled();
     await page.getByRole('button', { name: 'Speichern' }).click();
     await expect(page).toHaveURL(/\/admin\/users\/\d+\/edit\?notice=updated$/);
     await expect(page.locator('input[name="phone"]')).toHaveValue('+49 123 456');
+    await expect(startReminder).not.toBeChecked();
+    await expect(startDelay).toHaveValue('30');
     await page.goto('/admin/time-accounts');
 
     const protocolLink = accountRow.getByRole('link', { name: 'Protokoll' });

@@ -83,6 +83,7 @@ use App\Domain\WorkTime\WorkTimePolicyService;
 use App\Domain\WorkTime\WorkTimePreviewService;
 use App\Domain\WorkTime\WorkTimePresenceService;
 use App\Domain\WorkTime\WorkTimeEventService;
+use App\Domain\WorkTime\WorkTimeCoreReminderService;
 use App\Domain\WorkTime\WorkTimeDeviationService;
 use App\Domain\WorkTime\WorkTimeAccessService;
 use App\Domain\WorkTime\WorkTimePushChannel;
@@ -368,7 +369,14 @@ $workTimePolicies->setAssignmentImpactSources($workTimePreview, $timesheetPauses
 $workTimePresence = new WorkTimePresenceService($connection, $workTimePolicies);
 $appTimesheetSyncService->setWorkTimePresenceService($workTimePresence);
 $appTimesheetSyncService->setPauseService($timesheetPauses);
-$workTimeEvents = new WorkTimeEventService($connection, $workTimePolicies, $appTimesheetSyncService, new WorkTimePushChannel($pushSubscriptionService, $pushNotificationService), null, $workTimePreview);
+$workTimeEvents = new WorkTimeEventService(
+    $connection,
+    $workTimePolicies,
+    $appTimesheetSyncService,
+    new WorkTimePushChannel($pushSubscriptionService, $pushNotificationService),
+    previews: $workTimePreview,
+    coreReminders: new WorkTimeCoreReminderService($connection, $workTimePolicies, $pushSettingsService),
+);
 $projectMaterialService = new ProjectMaterialService($connection, $projectAccessService, $workTimeEvents);
 $workTimeDeviations = new WorkTimeDeviationService($connection, $workTimePolicies);
 $workTimePauseCorrections = new WorkTimePauseCorrectionService($connection, $workTimePolicies, $workTimePreview, $timesheetWriteGuard, $timesheetPauses);

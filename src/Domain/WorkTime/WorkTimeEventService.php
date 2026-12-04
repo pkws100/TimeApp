@@ -31,11 +31,12 @@ final class WorkTimeEventService
         private AppTimesheetSyncService $sync,
         ?callable $pushSender = null,
         ?SmsProvider $smsProvider = null,
-        private ?WorkTimePreviewService $previews = null
+        private ?WorkTimePreviewService $previews = null,
+        private ?WorkTimeCoreReminderService $coreReminders = null,
     ) {
         $this->pushSender = $pushSender === null ? null : Closure::fromCallable($pushSender);
         $this->smsProvider = $smsProvider ?? new MockSmsProvider();
-        $this->notifications = new WorkTimeNotificationService($connection, $policies, $pushSender, $this->smsProvider);
+        $this->notifications = new WorkTimeNotificationService($connection, $policies, $pushSender, $this->smsProvider, $coreReminders);
         $this->projectAccess = new ProjectAccessService($connection);
     }
 
@@ -224,7 +225,7 @@ final class WorkTimeEventService
 
     public function process(bool $dryRun = false, ?DateTimeImmutable $now = null, int $batchSize = 100): array
     {
-        $summary = ['enabled' => $this->policies->enabled(), 'dry_run' => $dryRun, 'proposals' => 0, 'automatic_checkouts' => 0, 'stale' => 0, 'outside_notifications_queued' => 0, 'provider_accepted' => 0, 'sent' => 0, 'failed' => 0, 'disabled' => 0, 'not_configured' => 0, 'test_simulated' => 0, 'cancelled' => 0, 'uncertain' => 0, 'errors' => 0, 'locked' => false];
+        $summary = ['enabled' => $this->policies->enabled(), 'dry_run' => $dryRun, 'proposals' => 0, 'automatic_checkouts' => 0, 'stale' => 0, 'outside_notifications_queued' => 0, 'core_reminders_queued' => 0, 'provider_accepted' => 0, 'sent' => 0, 'failed' => 0, 'disabled' => 0, 'not_configured' => 0, 'test_simulated' => 0, 'cancelled' => 0, 'uncertain' => 0, 'errors' => 0, 'locked' => false];
         if (!$summary['enabled']) {
             return $summary;
         }
@@ -234,10 +235,12 @@ final class WorkTimeEventService
             $summary['locked'] = true;
             return $summary;
         }
+        $fixedTime = $now;
         $now = ($now ?? new DateTimeImmutable('now', new DateTimeZone('Europe/Berlin')))->setTimezone(new DateTimeZone('Europe/Berlin'));
         try {
             $guard = new TimesheetWriteGuard($this->connection);
-            $guard->withAccountingWriteLock(function () use (&$summary, $dryRun, $now, $guard): void {
+            $previewedCheckouts = [];
+            $guard->withAccountingWriteLock(function () use (&$summary, &$previewedCheckouts, $dryRun, $now, $guard): void {
                 $liveParams = ['live_reference_date' => LiveWorkSession::referenceDate(now: $now)];
                 $stale = $this->connection->fetchAll('SELECT p.* FROM work_time_checkout_proposals p
                     JOIN timesheets t ON t.id = p.timesheet_id JOIN users u ON u.id = p.user_id WHERE p.status = "pending"
@@ -292,6 +295,9 @@ final class WorkTimeEventService
                         if ($policy['checkout_mode'] === 'automatic') {
                             if ($due >= $now->modify('-1 day') && $this->automaticCheckout($entry, $policy, $windowEnd, $now, $guard, $dryRun)) {
                                 $summary['automatic_checkouts']++;
+                                if ($dryRun) {
+                                    $previewedCheckouts[(int) $entry['id']] = true;
+                                }
                             }
                             continue;
                         }
@@ -315,8 +321,20 @@ final class WorkTimeEventService
                 $summary['reconciliation'] = $queue->processBatch($dryRun, $now, $batchSize);
                 $summary['errors'] += (int) ($summary['reconciliation']['failed'] ?? 0);
             }
+            if ($this->coreReminders !== null) {
+                try {
+                    foreach ($this->coreReminders->due($now) as $candidate) {
+                        if ($candidate['timesheet_id'] === null || !isset($previewedCheckouts[$candidate['timesheet_id']])) {
+                            $summary['core_reminders_queued'] += $this->notifications->queueCoreReminder($candidate, $dryRun);
+                        }
+                    }
+                } catch (Throwable $exception) {
+                    $summary['errors']++;
+                    error_log('Core work-time reminder processing failed: ' . get_class($exception));
+                }
+            }
             if (!$dryRun) {
-                $notifications = $this->notifications->dispatch($now);
+                $notifications = $this->notifications->dispatch($fixedTime);
                 foreach (['provider_accepted', 'failed', 'not_configured', 'test_simulated', 'cancelled'] as $key) { $summary[$key] += (int) ($notifications[$key] ?? 0); }
                 // Compatibility counters; "sent" means provider acceptance, not delivery.
                 $summary['sent'] = $summary['provider_accepted'];

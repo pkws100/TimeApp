@@ -14,6 +14,7 @@ use App\Domain\Timesheets\PausePolicyService;
 use App\Domain\Timesheets\TimesheetCalculator;
 use App\Domain\Timesheets\TimesheetPauseService;
 use App\Domain\Timesheets\WorkdayStateCalculator;
+use App\Domain\WorkTime\WorkTimeCoreReminderService;
 use App\Domain\WorkTime\WorkTimeEventService;
 use App\Domain\WorkTime\WorkTimePolicyService;
 use App\Domain\WorkTime\WorkTimePresenceService;
@@ -40,11 +41,19 @@ $sync = new AppTimesheetSyncService($connection, new TimesheetCalculator(), new 
 $sync->setWorkTimePresenceService(new WorkTimePresenceService($connection, $policies));
 $sync->setPauseService($pauses);
 $subscriptions = new PushSubscriptionService($connection);
-$push = new PushNotificationService($connection, new PushSettingsService($connection, $config->get('push', [])), $subscriptions);
+$pushSettings = new PushSettingsService($connection, $config->get('push', []));
+$push = new PushNotificationService($connection, $pushSettings, $subscriptions);
 $previews = new WorkTimePreviewService($connection, $policies);
 $previews->setPauseService($pauses);
 $queue = new WorkTimeReconciliationQueue($connection, $previews, $policies);
-$service = new WorkTimeEventService($connection, $policies, $sync, new WorkTimePushChannel($subscriptions, $push), null, $previews);
+$service = new WorkTimeEventService(
+    $connection,
+    $policies,
+    $sync,
+    new WorkTimePushChannel($subscriptions, $push),
+    previews: $previews,
+    coreReminders: new WorkTimeCoreReminderService($connection, $policies, $pushSettings),
+);
 $service->setReconciliationQueue($queue);
 $monitoringDir = is_array($options) && array_diff(array_keys($options), ['batch-size']) === []
     ? getenv('TIMEAPP_CONNECT_WORKER_STATUS_DIR')

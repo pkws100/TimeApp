@@ -190,5 +190,18 @@ function bootLogoUploadForm() {
     });
 }
 
+function bootSettingsNumberToggles() {
+    document.querySelectorAll('[data-settings-number-toggle]').forEach((toggle) => {
+        const field = document.getElementById(toggle.getAttribute('aria-controls'));
+        const syncField = () => {
+            field.disabled = !toggle.checked;
+            field.required = toggle.checked;
+        };
+        toggle.addEventListener('change', syncField);
+        syncField();
+    });
+}
+
 bootSettingsInspector();
 bootLogoUploadForm();
+bootSettingsNumberToggles();

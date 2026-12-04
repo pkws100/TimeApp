@@ -88,6 +88,22 @@ final class PushReminderServiceTest extends MariaDbTestCase
         self::assertStringContainsString('Wochentag ist deaktiviert', implode(' ', $summary['messages']));
     }
 
+    public function testEitherIndividualReminderReplacesTheGlobalReminderEvenWithoutAnAssignment(): void
+    {
+        $userId = $this->createReminderUser('2');
+        $at = new DateTimeImmutable('2026-05-12 09:00:00 Europe/Berlin');
+        $service = $this->service();
+        self::assertSame(1, $service->sendDueReminders($at, true)['sent']);
+
+        foreach ([[0, null], [null, 30], [30, 30], [null, null]] as [$start, $end]) {
+            $this->connection()->execute(
+                'UPDATE users SET core_start_reminder_minutes = :start, core_end_reminder_minutes = :end WHERE id = :id',
+                ['start' => $start, 'end' => $end, 'id' => $userId],
+            );
+            self::assertSame($start === null && $end === null ? 1 : 0, $service->sendDueReminders($at, true)['sent']);
+        }
+    }
+
     public function testCompanyClosureSuppressesReminder(): void
     {
         $this->createReminderUser('2');

@@ -33,8 +33,13 @@ final class UserController
 
     public function store(Request $request): Response
     {
+        $payload = $request->input();
+        if (!$this->maySaveCoreReminders($payload)) {
+            return Response::json(['error' => 'Für Kernarbeitszeit-Erinnerungen fehlt die Berechtigung.'], 403);
+        }
+
         try {
-            return Response::json(['data' => $this->userService->create($request->input(), $request->csrfToken())], 201);
+            return Response::json(['data' => $this->userService->create($payload, $request->csrfToken())], 201);
         } catch (PersonnelDelegationDenied $exception) {
             return Response::json(['error' => $exception->getMessage()], 403);
         } catch (InvalidArgumentException $exception) {
@@ -44,8 +49,13 @@ final class UserController
 
     public function update(Request $request, array $params): Response
     {
+        $payload = $request->input();
+        if (!$this->maySaveCoreReminders($payload)) {
+            return Response::json(['error' => 'Für Kernarbeitszeit-Erinnerungen fehlt die Berechtigung.'], 403);
+        }
+
         try {
-            $user = $this->userService->update((int) $params['id'], $request->input(), $request->csrfToken());
+            $user = $this->userService->update((int) $params['id'], $payload, $request->csrfToken());
         } catch (PersonnelDelegationDenied $exception) {
             return Response::json(['error' => $exception->getMessage()], 403);
         } catch (InvalidArgumentException $exception) {
@@ -71,5 +81,11 @@ final class UserController
         }
 
         return Response::json(['message' => 'User archiviert.']);
+    }
+
+    private function maySaveCoreReminders(array $payload): bool
+    {
+        return array_intersect(UserService::CORE_REMINDER_FIELDS, array_keys($payload)) === []
+            || ($this->authService->hasPermission('users.manage') && $this->authService->hasPermission(UserService::CORE_REMINDER_PERMISSION));
     }
 }

@@ -13,8 +13,13 @@ use InvalidArgumentException;
 final class UserService
 {
     public const TIME_MODEL_CHANGE_BLOCKED_MESSAGE = 'Das Arbeitszeitmodell ist Bestandteil eines aktiven Zeitkontos. Rueckwirkende Aenderungen benoetigen ein zeitlich gueltiges Arbeitszeitmodell oder eine dokumentierte Kontokorrektur.';
+    public const CORE_REMINDER_FIELDS = ['core_start_reminder_minutes', 'core_end_reminder_minutes'];
+    public const CORE_REMINDER_DEFAULT_MINUTES = 30;
+    public const CORE_REMINDER_MAX_MINUTES = 1440;
+    public const CORE_REMINDER_PERMISSION = 'work_time_notifications.manage';
 
     private readonly PersonnelPermissionDelegationService $delegation;
+    private ?array $coreReminderColumns = null;
 
     public function __construct(private DatabaseConnection $connection)
     {
@@ -27,6 +32,7 @@ final class UserService
             $timeTrackingSelect = $this->timeTrackingSelect('users');
             $appUiSettingsSelect = $this->appUiSettingsSelect('users');
             $timeAccountSelect = $this->timeAccountSelect('users');
+            $coreReminderSelect = $this->coreReminderSelect('users.');
 
             $users = $this->connection->fetchAll(
                 'SELECT
@@ -43,6 +49,7 @@ final class UserService
                     ' . $timeAccountSelect . ',
                     ' . $timeTrackingSelect . ' AS time_tracking_required,
                     ' . $appUiSettingsSelect . ' AS app_ui_settings,
+                    ' . $coreReminderSelect . ',
                     users.is_deleted,
                     GROUP_CONCAT(DISTINCT roles.name ORDER BY roles.name SEPARATOR ", ") AS role_names
                  FROM users
@@ -69,6 +76,8 @@ final class UserService
                 'emergency_contact_phone' => '+49 151 20000001',
                 'time_tracking_required' => 1,
                 'app_ui_settings' => AppUiSettings::defaults(),
+                'core_start_reminder_minutes' => null,
+                'core_end_reminder_minutes' => null,
                 'role_names' => 'Bauleiter',
                 'is_deleted' => 0,
             ],
@@ -92,8 +101,9 @@ final class UserService
         $timeTrackingSelect = $this->timeTrackingSelect();
         $appUiSettingsSelect = $this->appUiSettingsSelect();
         $timeAccountSelect = $this->timeAccountSelect();
+        $coreReminderSelect = $this->coreReminderSelect();
         $user = $this->connection->fetchOne(
-            'SELECT id, employee_number, first_name, last_name, email, phone, employment_status, emergency_contact_name, emergency_contact_phone, target_hours_month, ' . $timeAccountSelect . ', ' . $timeTrackingSelect . ' AS time_tracking_required, ' . $appUiSettingsSelect . ' AS app_ui_settings, is_deleted, deleted_at
+            'SELECT id, employee_number, first_name, last_name, email, phone, employment_status, emergency_contact_name, emergency_contact_phone, target_hours_month, ' . $timeAccountSelect . ', ' . $timeTrackingSelect . ' AS time_tracking_required, ' . $appUiSettingsSelect . ' AS app_ui_settings, ' . $coreReminderSelect . ', is_deleted, deleted_at
              FROM users
              WHERE id = :id
              LIMIT 1',
@@ -116,6 +126,7 @@ final class UserService
     public function create(array $payload, ?string $csrfToken = null): array
     {
         $record = $this->normalize($payload);
+        $reminders = $this->coreReminderChanges($payload);
         $roleIds = $this->normalizeRoleIds($payload['role_ids'] ?? []);
 
         if ($record['password'] === null) {
@@ -126,7 +137,7 @@ final class UserService
             $record['id'] = random_int(1000, 9999);
             $record['role_ids'] = $roleIds;
 
-            return $record;
+            return $record + $reminders + array_fill_keys(self::CORE_REMINDER_FIELDS, null);
         }
 
         $timeTrackingColumns = $this->timeTrackingColumnExists() ? ', time_tracking_required' : '';
@@ -139,15 +150,15 @@ final class UserService
         $appUiSettingsBindings = $this->appUiSettingsColumnExists()
             ? ['app_ui_settings' => AppUiSettings::encode($record['app_ui_settings'])]
             : [];
-        [$timeAccountColumns, $timeAccountValues, $timeAccountBindings] = $this->timeAccountInsertParts($record);
+        [$settingColumns, $settingValues, $settingBindings] = $this->settingsInsertParts($record, $reminders);
 
-        return $this->delegation->mutate(function () use ($record, $roleIds, $csrfToken, $timeTrackingColumns, $timeTrackingValues, $timeTrackingBindings, $appUiSettingsColumns, $appUiSettingsValues, $appUiSettingsBindings, $timeAccountColumns, $timeAccountValues, $timeAccountBindings) {
+        return $this->delegation->mutate(function () use ($record, $roleIds, $csrfToken, $timeTrackingColumns, $timeTrackingValues, $timeTrackingBindings, $appUiSettingsColumns, $appUiSettingsValues, $appUiSettingsBindings, $settingColumns, $settingValues, $settingBindings) {
             $this->delegation->assertUserMutation(null, $roleIds, $csrfToken);
             $this->connection->execute(
                 'INSERT INTO users (
-                    employee_number, first_name, last_name, email, phone, password_hash, employment_status, emergency_contact_name, emergency_contact_phone, target_hours_month' . $timeAccountColumns . $timeTrackingColumns . $appUiSettingsColumns . ', is_deleted, deleted_at, deleted_by_user_id, created_at, updated_at
+                    employee_number, first_name, last_name, email, phone, password_hash, employment_status, emergency_contact_name, emergency_contact_phone, target_hours_month' . $settingColumns . $timeTrackingColumns . $appUiSettingsColumns . ', is_deleted, deleted_at, deleted_by_user_id, created_at, updated_at
                 ) VALUES (
-                    :employee_number, :first_name, :last_name, :email, :phone, :password_hash, :employment_status, :emergency_contact_name, :emergency_contact_phone, :target_hours_month' . $timeAccountValues . $timeTrackingValues . $appUiSettingsValues . ', 0, NULL, NULL, NOW(), NOW()
+                    :employee_number, :first_name, :last_name, :email, :phone, :password_hash, :employment_status, :emergency_contact_name, :emergency_contact_phone, :target_hours_month' . $settingValues . $timeTrackingValues . $appUiSettingsValues . ', 0, NULL, NULL, NOW(), NOW()
                 )',
                 [
                     'employee_number' => $record['employee_number'],
@@ -160,7 +171,7 @@ final class UserService
                     'emergency_contact_name' => $record['emergency_contact_name'],
                     'emergency_contact_phone' => $record['emergency_contact_phone'],
                     'target_hours_month' => $record['target_hours_month'],
-                ] + $timeAccountBindings + $timeTrackingBindings + $appUiSettingsBindings
+                ] + $settingBindings + $timeTrackingBindings + $appUiSettingsBindings
             );
 
             $userId = $this->connection->lastInsertId();
@@ -211,6 +222,7 @@ final class UserService
     public function update(int $id, array $payload, ?string $csrfToken = null): ?array
     {
         $existing = $this->find($id);
+        $reminders = $this->coreReminderChanges($payload);
         $preserveEmploymentStart = !array_key_exists('employment_start_date',$payload);
         if (!array_key_exists('employment_start_date',$payload)) { $payload['employment_start_date']=$existing['employment_start_date'] ?? null; }
 
@@ -234,22 +246,22 @@ final class UserService
             $record['id'] = $id;
             $record['role_ids'] = $roleIds;
 
-            return $record;
+            return $record + $reminders + array_fill_keys(self::CORE_REMINDER_FIELDS, null);
         }
 
         $timeTrackingAssignment = $this->timeTrackingColumnExists() ? ',
                     time_tracking_required = :time_tracking_required' : '';
         $appUiSettingsAssignment = $this->appUiSettingsColumnExists() ? ',
                     app_ui_settings = :app_ui_settings' : '';
-        [$timeAccountAssignment, $timeAccountBindings] = $this->timeAccountUpdateParts($record);
+        [$settingAssignment, $settingBindings] = $this->settingsUpdateParts($record, $reminders);
 
-        return (new TimesheetWriteGuard($this->connection))->withAccountingWriteLock(fn () => $this->delegation->mutate(function () use ($id, $record, $roleIds, $csrfToken, $timeTrackingAssignment, $appUiSettingsAssignment, $timeAccountAssignment, $timeAccountBindings, $preserveEmploymentStart) {
+        return (new TimesheetWriteGuard($this->connection))->withAccountingWriteLock(fn () => $this->delegation->mutate(function () use ($id, $record, $roleIds, $csrfToken, $timeTrackingAssignment, $appUiSettingsAssignment, $settingAssignment, $settingBindings, $preserveEmploymentStart) {
             $this->delegation->assertUserMutation($id, $roleIds, $csrfToken);
             $this->connection->fetchOne('SELECT id FROM users WHERE id=:id FOR UPDATE',['id'=>$id]);
             $fresh=$this->find($id);
             if ($preserveEmploymentStart) {
                 $record['employment_start_date']=$fresh['employment_start_date'] ?? null;
-                if (array_key_exists('employment_start_date',$timeAccountBindings)) { $timeAccountBindings['employment_start_date']=$record['employment_start_date']; }
+                if (array_key_exists('employment_start_date',$settingBindings)) { $settingBindings['employment_start_date']=$record['employment_start_date']; }
             }
             $this->assertTimeModelChangeAllowed($id,$fresh,$record);
             $bindings = [
@@ -263,7 +275,7 @@ final class UserService
                 'emergency_contact_name' => $record['emergency_contact_name'],
                 'emergency_contact_phone' => $record['emergency_contact_phone'],
                 'target_hours_month' => $record['target_hours_month'],
-            ] + $timeAccountBindings;
+            ] + $settingBindings;
 
             if ($timeTrackingAssignment !== '') {
                 $bindings['time_tracking_required'] = $record['time_tracking_required'] ? 1 : 0;
@@ -290,7 +302,7 @@ final class UserService
                     employment_status = :employment_status,
                     emergency_contact_name = :emergency_contact_name,
                     emergency_contact_phone = :emergency_contact_phone,
-                    target_hours_month = :target_hours_month' . $timeAccountAssignment . $timeTrackingAssignment . $appUiSettingsAssignment . $passwordSql . ',
+                    target_hours_month = :target_hours_month' . $settingAssignment . $timeTrackingAssignment . $appUiSettingsAssignment . $passwordSql . ',
                     updated_at = NOW()
                  WHERE id = :id',
                 $bindings
@@ -418,6 +430,53 @@ final class UserService
         return $this->connection->columnExists('users', 'app_ui_settings');
     }
 
+    public static function normalizeCoreReminderMinutes(mixed $value): ?int
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        if (is_string($value) && preg_match('/\A[0-9]{1,4}\z/', $value) === 1) {
+            $value = (int) $value;
+        }
+        if (!is_int($value) || $value < 0 || $value > self::CORE_REMINDER_MAX_MINUTES) {
+            throw new InvalidArgumentException('Bitte geben Sie eine ganze Zahl zwischen 0 und 1440 Minuten ein.');
+        }
+
+        return $value;
+    }
+
+    private function coreReminderChanges(array $payload): array
+    {
+        $changes = [];
+        foreach (array_intersect_key($payload, array_fill_keys(self::CORE_REMINDER_FIELDS, true)) as $field => $minutes) {
+            if (!in_array($field, $this->coreReminderColumns(), true)) {
+                throw new InvalidArgumentException('Die Datenbankmigration für Kernarbeitszeit-Erinnerungen fehlt.');
+            }
+            $changes[$field] = self::normalizeCoreReminderMinutes($minutes);
+        }
+
+        return $changes;
+    }
+
+    private function coreReminderSelect(string $prefix = ''): string
+    {
+        $columns = $this->coreReminderColumns();
+
+        return implode(', ', array_map(
+            static fn (string $field): string => in_array($field, $columns, true) ? $prefix . $field : 'NULL AS ' . $field,
+            self::CORE_REMINDER_FIELDS
+        ));
+    }
+
+    private function coreReminderColumns(): array
+    {
+        return $this->coreReminderColumns ??= array_values(array_filter(
+            self::CORE_REMINDER_FIELDS,
+            fn (string $field): bool => $this->connection->columnExists('users', $field)
+        ));
+    }
+
     private function normalizeUserSettings(array $user): array
     {
         $user['app_ui_settings'] = AppUiSettings::normalize($user['app_ui_settings'] ?? null);
@@ -430,6 +489,9 @@ final class UserService
         $user['workdays_mask'] = $this->normalizeWorkdaysMask($user['workdays_mask'] ?? null);
         $user['vacation_days_year'] = $this->nonNegativeFloat($user['vacation_days_year'] ?? 0);
         $user['vacation_carryover_days'] = $this->nonNegativeFloat($user['vacation_carryover_days'] ?? 0);
+        foreach (self::CORE_REMINDER_FIELDS as $field) {
+            $user[$field] = isset($user[$field]) ? (int) $user[$field] : null;
+        }
 
         return $user;
     }
@@ -458,17 +520,11 @@ final class UserService
         ]);
     }
 
-    private function timeAccountInsertParts(array $record): array
+    private function settingsInsertParts(array $record, array $reminders): array
     {
-        $columns = [];
-        $values = [];
-        $bindings = [];
-
-        foreach ($this->timeAccountColumns() as $column) {
-            $columns[] = $column;
-            $values[] = ':' . $column;
-            $bindings[$column] = $record[$column] ?? null;
-        }
+        $bindings = $this->settingBindings($record, $reminders);
+        $columns = array_keys($bindings);
+        $values = array_map(static fn (string $column): string => ':' . $column, $columns);
 
         return [
             $columns === [] ? '' : ', ' . implode(', ', $columns),
@@ -477,20 +533,25 @@ final class UserService
         ];
     }
 
-    private function timeAccountUpdateParts(array $record): array
+    private function settingsUpdateParts(array $record, array $reminders): array
     {
-        $assignments = [];
-        $bindings = [];
-
-        foreach ($this->timeAccountColumns() as $column) {
-            $assignments[] = $column . ' = :' . $column;
-            $bindings[$column] = $record[$column] ?? null;
-        }
+        $bindings = $this->settingBindings($record, $reminders);
+        $assignments = array_map(static fn (string $column): string => $column . ' = :' . $column, array_keys($bindings));
 
         return [
             $assignments === [] ? '' : ', ' . implode(', ', $assignments),
             $bindings,
         ];
+    }
+
+    private function settingBindings(array $record, array $reminders): array
+    {
+        $bindings = [];
+        foreach ($this->timeAccountColumns() as $column) {
+            $bindings[$column] = $record[$column] ?? null;
+        }
+
+        return $bindings + $reminders;
     }
 
     private function timeAccountColumns(): array

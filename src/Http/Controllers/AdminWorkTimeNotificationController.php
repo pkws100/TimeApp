@@ -8,6 +8,7 @@ use App\Domain\Auth\AuthService;
 use App\Domain\Auth\CsrfService;
 use App\Domain\Users\UserService;
 use App\Domain\WorkTime\WorkTimeAccessService;
+use App\Domain\WorkTime\WorkTimeCoreReminderService;
 use App\Domain\WorkTime\WorkTimeNotificationService;
 use App\Domain\WorkTime\WorkTimePolicyService;
 use App\Http\Request;
@@ -71,9 +72,14 @@ final class AdminWorkTimeNotificationController
                 'work_time_outside_window_started' => 'Arbeitsbeginn ausserhalb des Zeitfensters',
                 'work_time_checkout_proposal' => 'Vorschlag zum Arbeitsabschluss',
                 'work_time_automatic_checkout' => 'Automatischer Check-out',
+                WorkTimeCoreReminderService::START => 'Erinnerung an den Arbeitsbeginn',
+                WorkTimeCoreReminderService::END => 'Erinnerung an das Arbeitsende',
                 default => (string) $event['event_type'],
             };
-            $rows .= '<tr><td>' . $this->e($eventLabel) . '<br><span class="muted">' . $this->e((string) $event['event_key']) . '</span></td><td>' . $this->e((string) ($event['employee_name'] ?? 'Historischer Datensatz')) . '</td><td>' . $this->e((string) $event['recipient_name']) . '</td><td>' . $this->e((string) $event['channel']) . '</td><td>' . $this->e((string) $event['created_at']) . '<br>Letzter Versuch: ' . $this->e((string) ($event['last_attempt_at'] ?? '—')) . '<br>Providerannahme: ' . $this->e((string) ($event['accepted_at'] ?? '—')) . '</td><td>' . (int) $event['attempts'] . '</td><td>' . $this->e($status) . '</td><td>' . $this->e((string) ($event['error_message'] ?? '')) . $retry . $history . '</td></tr>';
+            $reference = in_array($event['event_type'], [WorkTimeCoreReminderService::START, WorkTimeCoreReminderService::END], true)
+                ? (string) $event['work_date']
+                : (string) $event['event_key'];
+            $rows .= '<tr><td>' . $this->e($eventLabel) . '<br><span class="muted">' . $this->e($reference) . '</span></td><td>' . $this->e((string) ($event['employee_name'] ?? 'Historischer Datensatz')) . '</td><td>' . $this->e((string) $event['recipient_name']) . '</td><td>' . $this->e((string) $event['channel']) . '</td><td>' . $this->e((string) $event['created_at']) . '<br>Letzter Versuch: ' . $this->e((string) ($event['last_attempt_at'] ?? '—')) . '<br>Providerannahme: ' . $this->e((string) ($event['accepted_at'] ?? '—')) . '</td><td>' . (int) $event['attempts'] . '</td><td>' . $this->e($status) . '</td><td>' . $this->e((string) ($event['error_message'] ?? '')) . $retry . $history . '</td></tr>';
         }
         $content .= '<section class="card stack"><h2>Letzte Versandereignisse</h2><div class="table-scroll"><table data-admin-table="work-time-notifications" data-table-label="Versandereignisse" data-table-search-placeholder="Ereignis, Mitarbeiter, Empfaenger, Status"><thead><tr><th>Ereignis</th><th>Mitarbeiter</th><th>Empfaenger</th><th>Kanal</th><th>Zeitpunkt</th><th>Versuche</th><th>Status</th><th>Fehler / Verlauf / Aktion</th></tr></thead><tbody>' . ($rows ?: '<tr><td colspan="8">Keine Versandereignisse in diesem Bereich.</td></tr>') . '</tbody></table></div></section>';
         return Response::html($this->view->render('WorkTime Versandereignisse', '<div class="work-time-notifications-page">' . $content . '</div>'));

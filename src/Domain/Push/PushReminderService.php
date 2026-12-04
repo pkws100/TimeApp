@@ -13,6 +13,7 @@ use DateTimeZone;
 final class PushReminderService
 {
     private UserWorkdayPolicy $userWorkdayPolicy;
+    private ?bool $hasCoreReminderSettings = null;
 
     public function __construct(
         private DatabaseConnection $connection,
@@ -97,6 +98,16 @@ final class PushReminderService
                 continue;
             }
 
+            // The employee may have been switched to the individual schedule after selection.
+            if ($this->hasCoreReminderSettings() && $this->connection->fetchColumn(
+                'SELECT id FROM users WHERE id = :id
+                 AND (core_start_reminder_minutes IS NOT NULL OR core_end_reminder_minutes IS NOT NULL)',
+                ['id' => $userId],
+            ) !== false) {
+                $summary['skipped']++;
+                continue;
+            }
+
             $sentForUser = false;
 
             foreach ($subscriptions as $subscription) {
@@ -148,6 +159,9 @@ final class PushReminderService
             ? '               AND COALESCE(users.time_tracking_required, 1) = 1
 '
             : '';
+        $coreReminderWhere = $this->hasCoreReminderSettings()
+            ? ' AND users.core_start_reminder_minutes IS NULL AND users.core_end_reminder_minutes IS NULL'
+            : '';
         $workdaysSelect = $this->connection->columnExists('users', 'workdays_mask')
             ? 'COALESCE(NULLIF(TRIM(users.workdays_mask), ""), "' . UserWorkdayPolicy::DEFAULT_MASK . '")'
             : '"' . UserWorkdayPolicy::DEFAULT_MASK . '"';
@@ -168,7 +182,7 @@ final class PushReminderService
              WHERE permissions.code = "push.receive"
                AND COALESCE(users.is_deleted, 0) = 0
                AND users.employment_status = "active"
-' . $timeTrackingWhere . '               AND NOT EXISTS (
+' . $timeTrackingWhere . $coreReminderWhere . '               AND NOT EXISTS (
                    SELECT 1
                    FROM timesheets
                    WHERE timesheets.user_id = users.id
@@ -178,5 +192,11 @@ final class PushReminderService
              ORDER BY users.last_name ASC, users.first_name ASC',
             ['work_date' => $workDate]
         );
+    }
+
+    private function hasCoreReminderSettings(): bool
+    {
+        return $this->hasCoreReminderSettings ??= $this->connection->columnExists('users', 'core_start_reminder_minutes')
+            && $this->connection->columnExists('users', 'core_end_reminder_minutes');
     }
 }

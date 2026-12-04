@@ -37,6 +37,11 @@ use RuntimeException;
 
 final class AdminManagementController
 {
+    private const CORE_REMINDER_INPUTS = [
+        'core_start_reminder_minutes' => ['core_start_reminder_enabled', 'Arbeitsbeginn fehlt', 'Minuten nach Kernarbeitsbeginn'],
+        'core_end_reminder_minutes' => ['core_end_reminder_enabled', 'Arbeitsbuchung läuft nach Kernarbeitsende weiter', 'Minuten nach Kernarbeitsende'],
+    ];
+
     public function __construct(
         private AdminView $view,
         private ProjectService $projectService,
@@ -730,15 +735,19 @@ final class AdminManagementController
             );
         }
 
+        [$reminders, $reminderErrors] = $this->userCoreReminderChanges($payload);
+        if (($reminders !== [] || $reminderErrors !== []) && !$this->canManageCoreReminders()) {
+            return $this->coreReminderAccessDenied();
+        }
         $roles = $this->roleService->list('active');
-        $errors = $this->validateUserCreatePayload($payload, $roles);
+        $errors = $this->validateUserCreatePayload($payload, $roles) + $reminderErrors;
 
         if ($errors !== []) {
             return $this->userCreateFailureResponse($payload, $errors);
         }
 
         try {
-            $user = $this->userService->create($payload, $request->csrfToken());
+            $user = $this->userService->create($reminders + $payload, $request->csrfToken());
 
             return Response::redirect('/admin/users/' . (int) $user['id'] . '/edit?notice=created');
         } catch (PersonnelDelegationDenied $exception) {
@@ -754,26 +763,31 @@ final class AdminManagementController
     public function userUpdate(Request $request, array $params): Response
     {
         $userId = (int) $params['id'];
+        $payload = $request->input();
 
         if (!$this->csrfService->isValid((string) $request->input('csrf_token', ''))) {
             return Response::redirect('/admin/users/' . $userId . '/edit?error=csrf');
         }
 
+        [$reminders, $reminderErrors] = $this->userCoreReminderChanges($payload);
+        if (($reminders !== [] || $reminderErrors !== []) && !$this->canManageCoreReminders()) {
+            return $this->coreReminderAccessDenied();
+        }
         $roles = $this->roleService->list('active');
-        $errors = $this->validateUserUpdatePayload($request->input(), $roles, $userId);
+        $errors = $this->validateUserUpdatePayload($payload, $roles, $userId) + $reminderErrors;
 
         if ($errors !== []) {
-            return $this->userEditFailureResponse($userId, $request->input(), $errors);
+            return $this->userEditFailureResponse($userId, $payload, $errors);
         }
 
         try {
-            $this->userService->update($userId, $request->input(), $request->csrfToken());
+            $this->userService->update($userId, $reminders + $payload, $request->csrfToken());
         } catch (PersonnelDelegationDenied $exception) {
             return $this->delegationDenied($exception);
         } catch (RuntimeException|\InvalidArgumentException $exception) {
             return $this->userEditFailureResponse(
                 $userId,
-                $request->input(),
+                $payload,
                 ['_form' => [$this->userUpdateStorageErrorMessage($exception)]]
             );
         }
@@ -785,6 +799,20 @@ final class AdminManagementController
         }
 
         return Response::redirect('/admin/users/' . $userId . '/edit?notice=updated');
+    }
+
+    private function canManageCoreReminders(): bool
+    {
+        return $this->authService->hasPermission('users.manage')
+            && $this->authService->hasPermission(UserService::CORE_REMINDER_PERMISSION);
+    }
+
+    private function coreReminderAccessDenied(): Response
+    {
+        return Response::html($this->view->render(
+            'Keine Berechtigung',
+            '<p class="notice error">Für Kernarbeitszeit-Erinnerungen fehlt die Berechtigung.</p>'
+        ), 403);
     }
 
     public function userArchive(Request $request, array $params): Response
@@ -1156,6 +1184,7 @@ HTML;
         $pausePolicyLink = $isEdit && ($this->authService->hasPermission('pause_policies.view') || $this->authService->hasPermission('pause_policies.manage'))
             ? '<p class="full-span"><a class="button button-secondary" href="/admin/work-time?user_id=' . (int) $user['id'] . '#pausenmodelle">Pausenregeln des Mitarbeiters</a></p>'
             : '';
+        $coreReminders = $this->canManageCoreReminders() ? $this->renderCoreReminderFields($user ?? [], $formErrors) : '';
 
         foreach ($roles as $role) {
             $roleId = (int) ($role['id'] ?? 0);
@@ -1226,6 +1255,7 @@ HTML;
         <label class="checkbox-item"><input type="checkbox" name="time_tracking_required" value="1" {$timeTrackingChecked}> <span>Zeiterfassung erforderlich</span></label>
         <p class="muted">Bei deaktivierter Pflicht bleiben User aktiv und koennen freiwillig buchen, werden aber nicht als fehlend gewertet.</p>
     </div>
+    {$coreReminders}
     <div class="full-span field-group">
         <span>Mitarbeiter-App Anzeige</span>
         <div class="checkbox-grid">{$appUiSettingsCheckboxes}</div>
@@ -1239,6 +1269,38 @@ HTML;
     {$labelsSection}
     <button class="button" type="submit">Speichern</button>
 </form>
+HTML;
+    }
+
+    private function renderCoreReminderFields(array $user, array $formErrors): string
+    {
+        $inputs = '';
+        $max = UserService::CORE_REMINDER_MAX_MINUTES;
+        foreach (self::CORE_REMINDER_INPUTS as $field => [$toggle, $label, $minutesLabel]) {
+            $current = $user[$field] ?? null;
+            $enabled = array_key_exists($toggle, $user)
+                ? in_array($user[$toggle], ['1', 1], true)
+                : $current !== null;
+            $checked = $enabled ? ' checked' : '';
+            $value = $current ?? UserService::CORE_REMINDER_DEFAULT_MINUTES;
+            $value = $this->e(is_int($value) || is_string($value) ? (string) $value : '');
+            $inputs .= <<<HTML
+        <div{$this->fieldWrapperClass($formErrors, $field)}>
+            <input type="hidden" name="{$toggle}" value="0">
+            <label class="checkbox-item"><input type="checkbox" name="{$toggle}" value="1"{$checked} data-settings-number-toggle aria-controls="{$field}"> <span>{$label}</span></label>
+            <label for="{$field}">{$minutesLabel}</label>
+            <input id="{$field}" name="{$field}" type="number" min="0" max="{$max}" step="1" value="{$value}"{$this->fieldInvalidAttribute($formErrors, $field)}>
+            {$this->fieldErrorMarkup($formErrors, $field)}
+        </div>
+HTML;
+        }
+
+        return <<<HTML
+    <div class="full-span field-group" role="group" aria-labelledby="core-reminder-label" aria-describedby="core-reminder-help">
+        <span id="core-reminder-label">Push-Erinnerungen zur Kernarbeitszeit</span>
+        <div class="form-grid">{$inputs}</div>
+        <p class="muted" id="core-reminder-help">Sobald eine Option aktiv ist, ersetzt sie für diesen Mitarbeiter die globale Fehlbuchungserinnerung. Individuelle Erinnerungen benötigen eine gültige Kernarbeitszeitzuordnung und eingeschalteten Push-Versand.</p>
+    </div>
 HTML;
     }
 
@@ -1333,6 +1395,7 @@ HTML;
 
         $roles = $this->roleService->list('active');
         $formUser = $this->userFormPayload($payload);
+        $formUser += array_intersect_key($existingUser, array_fill_keys(UserService::CORE_REMINDER_FIELDS, true));
         $formUser['id'] = $userId;
         $canViewPersonnel = $this->authService->hasPermission('personnel.view');
         $canManagePersonnel = $this->authService->hasPermission('personnel.manage');
@@ -1372,6 +1435,38 @@ HTML;
     private function validateUserUpdatePayload(array $payload, array $roles, int $userId): array
     {
         return $this->validateUserPayload($payload, $roles, false, $userId);
+    }
+
+    private function userCoreReminderChanges(array $payload): array
+    {
+        $changes = [];
+        $errors = [];
+        foreach (self::CORE_REMINDER_INPUTS as $field => [$toggle]) {
+            if (array_key_exists($toggle, $payload)) {
+                if (in_array($payload[$toggle], ['0', 0], true)) {
+                    $changes[$field] = null;
+                    continue;
+                }
+                if (!in_array($payload[$toggle], ['1', 1], true)) {
+                    $errors[$field][] = 'Bitte wählen Sie eine gültige Erinnerungsoption.';
+                    continue;
+                }
+
+                // A checked option always needs a delay, including zero.
+                $payload[$field] ??= '';
+            }
+            if (!array_key_exists($field, $payload)) {
+                continue;
+            }
+
+            try {
+                $changes[$field] = UserService::normalizeCoreReminderMinutes($payload[$field]);
+            } catch (InvalidArgumentException $exception) {
+                $errors[$field][] = $exception->getMessage();
+            }
+        }
+
+        return [$changes, $errors];
     }
 
     private function validateUserPayload(array $payload, array $roles, bool $passwordRequired, ?int $excludeUserId = null): array
@@ -1491,6 +1586,8 @@ HTML;
 
     private function userFormPayload(array $payload): array
     {
+        $reminderKeys = [...array_keys(self::CORE_REMINDER_INPUTS), ...array_column(self::CORE_REMINDER_INPUTS, 0)];
+
         return [
             'employee_number' => (string) ($payload['employee_number'] ?? ''),
             'first_name' => (string) ($payload['first_name'] ?? ''),
@@ -1510,7 +1607,7 @@ HTML;
             'time_tracking_required' => (string) ($payload['time_tracking_required'] ?? '1') === '1' ? 1 : 0,
             'app_ui_settings' => AppUiSettings::normalize($payload['app_ui_settings'] ?? null),
             'role_ids' => $this->selectedRoleIds($payload['role_ids'] ?? []),
-        ];
+        ] + array_intersect_key($payload, array_fill_keys($reminderKeys, true));
     }
 
     private function selectedRoleIds(mixed $roleIds): array

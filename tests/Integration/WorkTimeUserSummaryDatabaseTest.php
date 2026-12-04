@@ -26,6 +26,7 @@ use App\Domain\WorkTime\WorkTimePreviewService;
 use App\Domain\WorkTime\WorkTimeUserSummaryService;
 use App\Http\Controllers\AdminManagementController;
 use App\Http\Controllers\AdminWorkTimeController;
+use App\Http\Controllers\UserController;
 use App\Http\Request;
 use App\Http\Response;
 use App\Presentation\Admin\AdminView;
@@ -198,6 +199,110 @@ final class WorkTimeUserSummaryDatabaseTest extends MariaDbTestCase
         self::assertStringNotContainsString('Eindeutige geplante Mitarbeiterregel', $hidden);
     }
 
+    public function testUserFormOffersIndependentReminderSettingsAndChecksPermissionOnSave(): void
+    {
+        $actor = $this->createUser();
+        $employee = $this->createUser();
+        $this->grant($actor, 'reminder-manager', ['users.manage', UserService::CORE_REMINDER_PERMISSION]);
+        $_SESSION['auth']['user_id'] = $actor;
+        [$admin] = $this->controllers(new WorkTimePolicyService($this->connection(), true));
+        $users = new UserService($this->connection());
+        $route = '/admin/users/' . $employee;
+        $params = ['id' => (string) $employee];
+        $profile = $users->find($employee);
+        $csrf = (new CsrfService())->token();
+
+        $html = $this->html($admin->userEdit(new Request('GET', $route . '/edit', [], [], [], [], []), $params));
+        foreach (UserService::CORE_REMINDER_FIELDS as $field) {
+            self::assertStringContainsString('name="' . $field . '" type="number" min="0" max="1440" step="1" value="30"', $html);
+        }
+
+        $form = [
+            'csrf_token' => $csrf,
+            'core_start_reminder_enabled' => '1',
+            'core_start_reminder_minutes' => '0',
+            'core_end_reminder_enabled' => '0',
+            'core_end_reminder_minutes' => '30',
+        ] + $profile;
+        $saved = $admin->userUpdate(new Request('PUT', $route, [], $form, [], [], []), $params);
+        self::assertSame($route . '/edit?notice=updated', $saved->headers()['Location']);
+        self::assertSame(0, $users->find($employee)['core_start_reminder_minutes']);
+        self::assertNull($users->find($employee)['core_end_reminder_minutes']);
+        $html = $this->html($admin->userEdit(new Request('GET', $route . '/edit', [], [], [], [], []), $params));
+        self::assertStringContainsString('type="checkbox" name="core_start_reminder_enabled" value="1" checked', $html);
+
+        $form['core_start_reminder_minutes'] = '';
+        $invalid = $admin->userUpdate(new Request('PUT', $route, [], $form, [], [], []), $params);
+        self::assertSame(422, $invalid->status());
+        self::assertStringContainsString('field-error-core_start_reminder_minutes', $this->html($invalid));
+        self::assertSame(0, $users->find($employee)['core_start_reminder_minutes']);
+
+        $operator = $this->createUser();
+        $this->grant($operator, 'user-manager-without-reminders', ['users.manage']);
+        $_SESSION['auth']['user_id'] = $operator;
+        $html = $this->html($admin->userEdit(new Request('GET', $route . '/edit', [], [], [], [], []), $params));
+        self::assertStringNotContainsString('core_start_reminder_minutes', $html);
+        $form['core_start_reminder_enabled'] = '0';
+        self::assertSame(403, $admin->userUpdate(new Request('PUT', $route, [], $form, [], [], []), $params)->status());
+        self::assertSame(0, $users->find($employee)['core_start_reminder_minutes']);
+    }
+
+    public function testExistingUserApiPreservesOmittedReminderSettingsAndRejectsInvalidOrUnauthorizedChanges(): void
+    {
+        $actor = $this->createUser();
+        $operator = $this->createUser();
+        $this->grant($actor, 'reminder-api-manager', ['users.manage', UserService::CORE_REMINDER_PERMISSION]);
+        $this->grant($operator, 'users-api-manager', ['users.manage']);
+        [, , $api] = $this->controllers(new WorkTimePolicyService($this->connection(), true));
+        $users = new UserService($this->connection());
+        $route = '/api/v1/users';
+        $profile = [
+            'first_name' => 'Alex',
+            'last_name' => 'Beispiel',
+            'email' => 'alex@example.test',
+            'password' => 'fixture-password',
+        ];
+        $reminders = ['core_start_reminder_minutes' => 30, 'core_end_reminder_minutes' => 1440];
+
+        $_SESSION['auth']['user_id'] = $operator;
+        $denied = $api->store(new Request('POST', $route, [], $profile + $reminders, [], [], []));
+        self::assertSame(403, $denied->status());
+        self::assertFalse($users->emailExists('alex@example.test'));
+
+        $_SESSION['auth']['user_id'] = $actor;
+        $created = $api->store(new Request('POST', $route, [], $profile + $reminders, [], [], []));
+        self::assertSame(201, $created->status());
+        $data = json_decode($this->html($created), true, flags: JSON_THROW_ON_ERROR)['data'];
+        $id = (int) $data['id'];
+        $params = ['id' => (string) $id];
+        $route .= '/' . $id;
+        unset($profile['password']);
+        foreach ($reminders as $field => $minutes) {
+            self::assertSame($minutes, $data[$field]);
+        }
+
+        foreach ([1441, -1, 1.5, true, ''] as $invalid) {
+            $response = $api->update(new Request('PUT', $route, [], $profile + ['core_start_reminder_minutes' => $invalid], [], [], []), $params);
+            self::assertSame(422, $response->status());
+        }
+        self::assertSame(30, $users->find($id)['core_start_reminder_minutes']);
+
+        $_SESSION['auth']['user_id'] = $operator;
+        $denied = $api->update(new Request('PUT', $route, [], $profile + ['core_start_reminder_minutes' => null], [], [], []), $params);
+        self::assertSame(403, $denied->status());
+        $legacy = $api->update(new Request('PUT', $route, [], $profile + ['phone' => '+49 123'], [], [], []), $params);
+        self::assertSame(200, $legacy->status());
+        foreach ($reminders as $field => $minutes) {
+            self::assertSame($minutes, $users->find($id)[$field]);
+        }
+
+        $_SESSION['auth']['user_id'] = $actor;
+        $updated = $api->update(new Request('PUT', $route, [], $profile + ['core_start_reminder_minutes' => null], [], [], []), $params);
+        self::assertSame(200, $updated->status());
+        self::assertNull($users->find($id)['core_start_reminder_minutes']);
+        self::assertSame(1440, $users->find($id)['core_end_reminder_minutes']);
+    }
+
     private function fixture(string $name = 'Fensterregel'): array
     {
         $actor = $this->createUser();
@@ -247,7 +352,7 @@ final class WorkTimeUserSummaryDatabaseTest extends MariaDbTestCase
         $sync = new AppTimesheetSyncService($connection, new TimesheetCalculator(), new CompanySettingsService($connection, []), new WorkdayStateCalculator());
         $workTime = new AdminWorkTimeController($view, $auth, $csrf, $users, $policies, new WorkTimePreviewService($connection, $policies),
             new WorkTimeDeviationService($connection, $policies), new WorkTimeAccessService($policies), new WorkTimeEventService($connection, $policies, $sync));
-        return [$controller, $workTime];
+        return [$controller, $workTime, new UserController($users, $auth)];
     }
 
     private function seedAccountingHistory(int $employee, int $actor): void

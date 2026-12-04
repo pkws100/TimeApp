@@ -52,13 +52,13 @@ final class AdminPushController
         <div class="section-toolbar">
             <div>
                 <h2>Erinnerungen</h2>
-                <p class="muted">Der Versand erfolgt per CLI/Cron und nutzt nur aktive Geraete mit Push-Recht.</p>
+                <p class="muted">Der Push-Hauptschalter gilt auch für individuelle Erinnerungen nach Kernarbeitszeit. Uhrzeit, Wochentage und Hinweistext gelten für die globale Buchungserinnerung.</p>
             </div>
             {$vapidBadge}
         </div>
         <div class="form-grid">
             <label class="checkbox-item"><input type="hidden" name="enabled" value="0"><input type="checkbox" name="enabled" value="1" {$pushEnabled}> <span>Push global aktivieren</span></label>
-            <label class="checkbox-item"><input type="hidden" name="reminder_enabled" value="0"><input type="checkbox" name="reminder_enabled" value="1" {$reminderEnabled}> <span>Buchungs-Erinnerung aktivieren</span></label>
+            <label class="checkbox-item"><input type="hidden" name="reminder_enabled" value="0"><input type="checkbox" name="reminder_enabled" value="1" {$reminderEnabled}> <span>Globale Buchungserinnerung aktivieren</span></label>
             <label class="settings-field"><span>Erinnerungszeit</span><input type="time" name="reminder_time" value="{$this->escape((string) $settings['reminder_time'])}" required></label>
             <div class="field-group full-span">
                 <span>Wochentage</span>
