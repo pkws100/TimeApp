@@ -86,6 +86,11 @@ final class AuthService
         return str_starts_with($permission, 'personnel_documents.') || str_starts_with($permission, 'personnel_compliance.');
     }
 
+    public static function isPayrollPermission(string $permission): bool
+    {
+        return str_starts_with(strtolower($permission), 'payroll.');
+    }
+
     public function isSystemAdministrator(): bool
     {
         $id = self::sessionUserId($this->connection);
@@ -189,7 +194,7 @@ final class AuthService
 
         $permissions = $user['permissions'] ?? [];
 
-        if (self::isPersonnelPermission($permission)) {
+        if (self::isPersonnelPermission($permission) || self::isPayrollPermission($permission)) {
             return in_array($permission, $permissions, true);
         }
 
@@ -333,7 +338,7 @@ final class AuthService
         } else {
             $permissions = array_values(array_filter(
                 $this->permissionMatrix->permissionsForRoles($roles),
-                static fn (string $permission): bool => !self::isPersonnelPermission($permission)
+                static fn (string $permission): bool => !self::isPersonnelPermission($permission) && !self::isPayrollPermission($permission)
             ));
         }
 

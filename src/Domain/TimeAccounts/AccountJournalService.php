@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace App\Domain\TimeAccounts;
 
+use App\Domain\Timesheets\TimesheetWriteGuard;
 use App\Infrastructure\Database\DatabaseConnection;
 use InvalidArgumentException;
 
 final class AccountJournalService
 {
-    private const TIME_TYPES_REQUIRING_REASON = ['manual_adjustment', 'payout', 'time_off_compensation', 'reversal'];
+    public const PAYROLL_SOURCE = 'payroll_revision';
+    public const PAYROLL_MANUAL_SOURCE = 'payroll_manual_correction';
+    public const PAYROLL_TYPES = ['payroll_deduction', 'payroll_payout', 'payroll_waiver'];
+    private const TIME_TYPES_REQUIRING_REASON = ['manual_adjustment', 'payout', 'time_off_compensation', 'reversal', ...self::PAYROLL_TYPES];
     private const VACATION_TYPES_REQUIRING_REASON = ['manual_adjustment', 'expiry', 'reversal'];
-    private const TIME_TYPES = ['opening_balance', 'manual_adjustment', 'payout', 'time_off_compensation', 'reversal'];
+    private const TIME_TYPES = ['opening_balance', 'manual_adjustment', 'payout', 'time_off_compensation', 'reversal', ...self::PAYROLL_TYPES];
     private const VACATION_TYPES = ['annual_entitlement', 'carryover', 'opening_adjustment', 'manual_adjustment', 'expiry', 'reversal'];
 
     public function __construct(private DatabaseConnection $connection)
@@ -37,6 +41,7 @@ final class AccountJournalService
 
         $description = trim($description);
         $this->assertValidTimeEntry($userId, $effectiveDate, $minutes, $entryType, $description, $reversalOfId, $cutoverId);
+        $this->assertPayrollJournalSource($userId, $cutoverId, $effectiveDate, $minutes, $entryType, $sourceType, $sourceId, $reversalOfId, $approvedByUserId);
 
         if ($description === '' && in_array($entryType, self::TIME_TYPES_REQUIRING_REASON, true)) {
             throw new InvalidArgumentException('Bitte eine Begruendung fuer die Zeitkonto-Buchung angeben.');
@@ -145,6 +150,14 @@ final class AccountJournalService
         if (!$allowCutoverOwned && (string) ($entry['source_type'] ?? '') === 'employee_account_cutover') {
             throw new InvalidArgumentException('Eroeffnungsbuchungen eines Stichtags koennen nur ueber die Stichtags-Revidierung ausgeglichen werden.');
         }
+        if (($entry['source_type'] ?? null) === self::PAYROLL_SOURCE) {
+            throw new InvalidArgumentException('Bestätigte Lohnausgleiche können nur in der Lohnvorbereitung berichtigt werden.');
+        }
+        if (!$allowCutoverOwned && ($entry['source_type'] ?? null) === self::PAYROLL_MANUAL_SOURCE) {
+            (new TimesheetWriteGuard($this->connection))->assertAccountingPeriodOpen(
+                (int) $entry['user_id'], null, $effectiveDate ?: (string) $entry['effective_date'],
+            );
+        }
 
         $this->assertNotAlreadyReversed('time_account_entries', $entryId);
 
@@ -245,23 +258,53 @@ final class AccountJournalService
             $bindings['cutover_id'] = $cutoverId;
         }
 
-        return $this->connection->fetchAll(
-            'SELECT time_account_entries.*, creators.first_name AS creator_first_name, creators.last_name AS creator_last_name,
+        $hasPayroll = $this->connection->tableExists('payroll_revisions');
+        $payrollSelect = $hasPayroll ? ', payroll.month AS payroll_month' : '';
+        $payrollJoin = $hasPayroll ? ' LEFT JOIN payroll_revisions payroll ON payroll.id = time_account_entries.source_id
+            AND time_account_entries.source_type IN ("payroll_revision", "payroll_manual_correction")' : '';
+        $rows = $this->connection->fetchAll(
+            'SELECT time_account_entries.*, creators.first_name AS creator_first_name, creators.last_name AS creator_last_name' . $payrollSelect . ',
                     CASE WHEN time_account_entries.entry_type <> "reversal"
                               AND time_account_entries.minutes <> 0
+                              AND COALESCE(time_account_entries.source_type, "") <> "payroll_revision"
                               AND NOT EXISTS (
                                   SELECT 1 FROM time_account_entries AS existing_reversal
                                   WHERE existing_reversal.reversal_of_id = time_account_entries.id
                               )
                          THEN 1 ELSE 0 END AS is_open
              FROM time_account_entries
-             LEFT JOIN users AS creators ON creators.id = time_account_entries.created_by_user_id
+             LEFT JOIN users AS creators ON creators.id = time_account_entries.created_by_user_id' . $payrollJoin . '
              WHERE ' . implode(' AND ', $clauses) . '
              ORDER BY time_account_entries.effective_date DESC, time_account_entries.id DESC
              LIMIT ' . max(1, min(501, $limit)) . '
              OFFSET ' . max(0, $offset),
             $bindings
         );
+
+        foreach ($rows as &$row) {
+            $label = self::payrollEntryLabel((string) $row['entry_type'], $row['source_type'] ?? null);
+            if ($label !== null) {
+                $row['entry_label'] = $label;
+            }
+            if (($row['payroll_month'] ?? null) === null) {
+                unset($row['payroll_month']);
+            }
+        }
+        unset($row);
+
+        return $rows;
+    }
+
+    public static function payrollEntryLabel(string $type, ?string $sourceType): ?string
+    {
+        return match ($type) {
+            'payroll_deduction' => 'Minusstunden über Lohnabrechnung ausgeglichen',
+            'payroll_payout' => 'Zeitguthaben über Lohnabrechnung ausgezahlt',
+            'payroll_waiver' => 'Minusstunden bei voller Vergütung ausgeglichen',
+            'reversal' => $sourceType === self::PAYROLL_SOURCE ? 'Lohnausgleich berichtigt' : null,
+            'manual_adjustment' => $sourceType === self::PAYROLL_MANUAL_SOURCE ? 'Zeitkonto korrigiert' : null,
+            default => null,
+        };
     }
 
     public function vacationEntriesForUser(int $userId, ?int $leaveYear = null, ?int $cutoverId = null, int $limit = 100, int $offset = 0): array
@@ -404,10 +447,55 @@ final class AccountJournalService
         if (in_array($entryType, ['payout', 'time_off_compensation'], true) && $minutes >= 0) {
             throw new InvalidArgumentException('Auszahlungen und Freizeitausgleich muessen negativ gebucht werden.');
         }
+        if (($entryType === 'payroll_payout' && $minutes >= 0)
+            || (in_array($entryType, ['payroll_deduction', 'payroll_waiver'], true) && $minutes <= 0)) {
+            throw new InvalidArgumentException('Das Vorzeichen passt nicht zum bestätigten Lohnausgleich.');
+        }
 
         $this->assertValidDate($effectiveDate);
         $this->assertUserExists($userId);
         $this->assertCutoverMatches($userId, $effectiveDate, $cutoverId, $entryType === 'opening_balance');
+    }
+
+    private function assertPayrollJournalSource(
+        int $userId, ?int $cutoverId, string $effectiveDate, int $minutes, string $entryType,
+        ?string $sourceType, ?int $sourceId, ?int $reversalOfId, ?int $approver
+    ): void {
+        $payroll = in_array($sourceType, [self::PAYROLL_SOURCE, self::PAYROLL_MANUAL_SOURCE], true);
+        $original = $reversalOfId === null ? null : $this->timeEntry($reversalOfId);
+        if (!$payroll) {
+            if (in_array($entryType, self::PAYROLL_TYPES, true) || ($original['source_type'] ?? null) === self::PAYROLL_SOURCE) {
+                throw new InvalidArgumentException('Lohnausgleiche benötigen einen bestätigten Vorgang in der Lohnvorbereitung.');
+            }
+            return;
+        }
+
+        if ($sourceId === null || !$this->connection->tableExists('payroll_revisions')) {
+            throw new InvalidArgumentException('Für die Journalbuchung fehlt die Lohnrevision.');
+        }
+        $revision = $this->connection->fetchOne(
+            'SELECT user_id, cutover_id, effective_date, journal_minutes, journal_entry_type, actor_user_id, state, decision, origin_revision_id
+             FROM payroll_revisions WHERE id = :id',
+            ['id' => $sourceId],
+        );
+        $manual = in_array($revision['decision'] ?? null, ['manual_add', 'manual_sub'], true);
+        if ($revision === null || (int) $revision['user_id'] !== $userId || (int) $revision['cutover_id'] !== $cutoverId
+            || $revision['effective_date'] !== $effectiveDate || (int) $revision['journal_minutes'] !== $minutes
+            || $revision['journal_entry_type'] !== $entryType || (int) $revision['actor_user_id'] !== $approver
+            || $manual !== ($sourceType === self::PAYROLL_MANUAL_SOURCE)
+            || $revision['state'] !== ($entryType === 'reversal' ? 'corrected' : 'confirmed')) {
+            throw new InvalidArgumentException('Die Journalbuchung entspricht nicht der bestätigten Lohnrevision.');
+        }
+
+        if ($entryType === 'reversal') {
+            if ($original === null || ($original['source_type'] ?? null) !== self::PAYROLL_SOURCE
+                || (int) $original['source_id'] !== (int) $revision['origin_revision_id']
+                || (int) $original['user_id'] !== $userId || (int) $original['cutover_id'] !== $cutoverId
+                || (int) $original['minutes'] !== -$minutes || $effectiveDate < $original['effective_date']) {
+                throw new InvalidArgumentException('Die Gegenbuchung entspricht nicht dem bestätigten Ursprungsvorgang.');
+            }
+            $this->assertNotAlreadyReversed('time_account_entries', $reversalOfId);
+        }
     }
 
     private function assertValidVacationEntry(int $userId, int $leaveYear, string $effectiveDate, float $days, string $entryType, string $description, ?int $reversalOfId, ?int $cutoverId): void

@@ -91,14 +91,16 @@ final class PersonnelPermissionDelegationService
     {
         $requiresSystemAdministrator = false;
         $requiresDelegation = false;
+        $requiresPayrollAdministrator = false;
         foreach ($affectedGrants as $grant) {
             $code = (string) ($grant['code'] ?? '');
             $requiresSystemAdministrator = $requiresSystemAdministrator
                 || (bool) ($grant['reserved_role'] ?? false)
                 || in_array($code, ['*', AuthService::PERSONNEL_DELEGATE], true);
             $requiresDelegation = $requiresDelegation || AuthService::isPersonnelPermission($code);
+            $requiresPayrollAdministrator = $requiresPayrollAdministrator || AuthService::isPayrollPermission($code);
         }
-        if (!$requiresDelegation && !$requiresSystemAdministrator) {
+        if (!$requiresDelegation && !$requiresSystemAdministrator && !$requiresPayrollAdministrator) {
             return;
         }
 
@@ -119,7 +121,8 @@ final class PersonnelPermissionDelegationService
         );
         $canDelegate = in_array(AuthService::PERSONNEL_DELEGATE, array_column($grants, 'code'), true);
         $isSystemAdministrator = in_array(1, array_map('intval', array_column($grants, 'system_administrator')), true);
-        if (!$canDelegate || ($requiresSystemAdministrator && !$isSystemAdministrator)) {
+        if ((($requiresDelegation || $requiresSystemAdministrator) && !$canDelegate)
+            || (($requiresSystemAdministrator || $requiresPayrollAdministrator) && !$isSystemAdministrator)) {
             throw new PersonnelDelegationDenied();
         }
     }

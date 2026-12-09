@@ -226,6 +226,15 @@ final class EmployeeAccountCutoverService
                     throw new InvalidArgumentException('Der finale Stichtag wurde nicht gefunden.');
                 }
 
+                if ($this->connection->tableExists('payroll_revisions') && $this->connection->fetchColumn(
+                    'SELECT 1 FROM payroll_revisions r WHERE r.cutover_id = :cutover
+                     AND r.state IN ("confirmed", "finalized") AND r.decision NOT IN ("manual_add", "manual_sub")
+                     AND NOT EXISTS (SELECT 1 FROM payroll_revisions later WHERE later.previous_revision_id = r.id) LIMIT 1',
+                    ['cutover' => $cutoverId],
+                )) {
+                    throw new InvalidArgumentException('Zu diesem Stichtag gibt es bestätigte Lohnvorgänge. Bitte berichtigen Sie die Vorgänge zuerst in der Lohnvorbereitung.');
+                }
+
                 foreach ($this->journalService->openTimeEntriesForCutover($cutoverId) as $entry) {
                     if ((int) ($entry['minutes'] ?? 0) === 0) {
                         continue;
@@ -270,6 +279,9 @@ final class EmployeeAccountCutoverService
 
             if ($reason === '') {
                 throw new InvalidArgumentException('Bitte eine Begruendung angeben.');
+            }
+            if (in_array($type, AccountJournalService::PAYROLL_TYPES, true)) {
+                throw new InvalidArgumentException('Lohnausgleiche werden in der Lohnvorbereitung bestätigt.');
             }
 
             $type = in_array($type, ['manual_adjustment', 'payout', 'time_off_compensation'], true) ? $type : 'manual_adjustment';

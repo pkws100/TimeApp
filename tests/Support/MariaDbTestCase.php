@@ -25,6 +25,7 @@ abstract class MariaDbTestCase extends TestCase
         'employee_document_evidence_reviews',
         'employee_personnel_scope_events',
         'personnel_command_receipts',
+        'payroll_revisions',
     ];
 
     private static ?PDO $serverPdo = null;
