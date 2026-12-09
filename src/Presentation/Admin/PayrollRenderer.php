@@ -374,12 +374,13 @@ HTML;
         if (empty($capabilities['prepare'])) {
             return $section . '<p>Für die weitere Bearbeitung ist die zuständige Lohnstelle erforderlich.</p></section>';
         }
-        $command = $draft ?? [];
         $postedIntent = $this->text($posted['intent'] ?? null);
+        $input = [];
         if (in_array($postedIntent, ['treatment', 'draft', 'prepare'], true)
             || ($postedIntent === 'confirm' && (int) ($posted['revision_id'] ?? 0) === 0)) {
-            $command = $posted + $command;
+            $input = $posted;
         }
+        $command = $input + ($draft ?? []);
         $balance = $basis['monthly_balance_minutes'] ?? null;
         $decision = $this->text($command['decision'] ?? 'carry');
         $choices = ['carry' => $balance > 0 ? 'Stunden auf Zeitkonto belassen' : self::DECISIONS['carry']];
@@ -391,7 +392,7 @@ HTML;
             $choices['payout'] = self::DECISIONS['payout'];
         }
         $revisionId = $command['id'] ?? $command['revision_id'] ?? 0;
-        $requestId = $this->requestId($command);
+        $requestId = $this->requestId($input);
         $effective = $command['effective_date'] ?? $basis['period_end'] ?? '';
         $reason = $this->e($command['reason'] ?? '');
         $previewAction = $this->e($this->action($userId, $month, 'preview'));

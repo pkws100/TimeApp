@@ -147,9 +147,12 @@ test.describe('real payroll preparation', () => {
     await page.goto(url);
     await expect(page.getByRole('region', { name: 'Klärungsbedarf' })).toContainText('03.03.2025');
     const draftReason = 'Zur Prüfung vorgemerkt';
+    const requestId = formStep(page).locator('input[name="request_id"]');
+    const savedRequestId = await requestId.inputValue();
     await formStep(page).getByRole('textbox', { name: 'Begründung', exact: true }).fill(draftReason);
     await formStep(page).getByRole('button', { name: 'Als Entwurf speichern', exact: true }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Entwurf gespeichert.' })).toBeVisible();
+    await expect(requestId).not.toHaveValue(savedRequestId);
     await page.getByRole('link', { name: 'Offene Buchung prüfen', exact: true }).click();
     await expect(page).toHaveURL(/\/admin\/bookings\?/);
     const modal = page.locator('[data-booking-modal]:not([hidden])');
