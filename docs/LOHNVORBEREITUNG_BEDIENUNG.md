@@ -65,3 +65,14 @@ Einen bestätigten Lohnvorgang berichtigen Sie am ursprünglichen Nachweis.
 Verwenden Sie ein offenes Wirksamkeitsdatum und dokumentieren Sie bei einem
 finanziellen Vorgang auch die externe Berichtigung. Ursprung und
 Gegenbuchung bleiben als getrennte Revisionen sichtbar.
+
+Einen bestätigten Übertrag berichtigen Sie mit **Stundenbehandlung
+berichtigen** und einer Begründung. Die Berichtigung dokumentiert die
+Entscheidung ohne Bewegung im Zeitkonto oder in der Lohnabrechnung.
+
+Wird der Zeitnachweis zwischen Vorbereitung und Bestätigung festgeschrieben,
+ist der ursprüngliche Monat für die Zeitkontobuchung gesperrt. Gleichen Sie
+die externe Abrechnung mit der Lohnstelle ab, lassen Sie eine bereits
+umgesetzte Position dort berichtigen und dokumentieren Sie den Abgleich bei
+der Rücknahme der Vorbereitung. Der festgeschriebene Zeitnachweis bleibt
+abrufbar.

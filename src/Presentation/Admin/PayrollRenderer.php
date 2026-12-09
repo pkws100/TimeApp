@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Presentation\Admin;
 
+use App\Domain\Exports\PayrollDocumentExportService;
 use DateTimeImmutable;
 use DateTimeZone;
 
@@ -149,7 +150,7 @@ HTML;
         $blocks = $this->blockers($userId, $month, $basis, $payrollRecords, $capabilities);
         $journal = $this->journal($userId, $month, $basis['journal_entries'] ?? [], !empty($capabilities['manual']));
         $absence = $this->absences($basis, true);
-        $evidence = $this->evidence($userId, $month, $payrollRecords, $revision, $capabilities);
+        $evidence = $this->evidence($userId, $month, $basis, $payrollRecords, $revision, $capabilities, $enabled);
         $actionable = array_values(array_filter($payrollRecords, static fn (array $record): bool =>
             ($record['cutover_id'] ?? null) === ($basis['cutover_id'] ?? null)
             || ($record['state'] === 'draft' && $record['cutover_id'] === null)));
@@ -430,6 +431,7 @@ HTML;
         $intent = $this->text($command['intent'] ?? '');
         $decision = $this->text($command['decision'] ?? '');
         $payroll = (int) ($preview['payroll_minutes'] ?? 0);
+        $carryCorrection = $intent === 'correct' && $decision === 'carry';
         $token = $preview['preview_token'] ?? '';
         $label = self::DECISIONS[$decision] ?? 'Geprüfter Vorgang';
         $data = [
@@ -466,7 +468,7 @@ HTML;
                     ? 'Ich bestätige diese Behandlung der Stunden und die angezeigte Zeitkontowirkung.'
                     : 'Ich habe die arbeitsvertraglichen, tariflichen und gesetzlichen Voraussetzungen geprüft und den Ausgleich in der externen Lohnabrechnung bestätigt.'),
                 'correct' => $this->approval('confirmed', $payroll === 0
-                    ? 'Ich bestätige die angezeigte Gegenbuchung.'
+                    ? ($carryCorrection ? 'Ich bestätige die Berichtigung der dokumentierten Stundenbehandlung.' : 'Ich bestätige die angezeigte Gegenbuchung.')
                     : 'Ich bestätige die externe Lohnkorrektur und die angezeigte Gegenbuchung.'),
                 'manual' => $this->approval('confirmed', 'Ich bestätige die angezeigte Korrekturbuchung.'),
                 'finalize' => $this->approval('confirmed', 'Ich bestätige die Festschreibung dieses Lohnnachweises.'),
@@ -476,7 +478,7 @@ HTML;
             $submitLabel = match ($intent) {
                 'prepare' => $payroll === 0 ? 'Entscheidung vorbereiten' : 'Für Lohnabrechnung vorbereiten',
                 'confirm' => $payroll === 0 ? 'Ausgleich bestätigen' : 'Lohnausgleich bestätigen',
-                'correct' => 'Lohnausgleich berichtigen',
+                'correct' => $carryCorrection ? 'Stundenbehandlung berichtigen' : 'Lohnausgleich berichtigen',
                 'manual' => 'Zeitkontokorrektur buchen',
                 'finalize' => 'Lohnnachweis festschreiben',
                 'discard' => 'Vorgang zurücknehmen',
@@ -526,7 +528,8 @@ HTML;
                 if (!empty($capabilities['finalize']) && $revision['state'] === 'confirmed') {
                     $forms .= $this->operation($userId, $month, 'finalize', $revision, $posted, $csrf, $basis['closures'] ?? []);
                 }
-                if (!empty($capabilities['correct']) && (int) ($revision['journal_entry_id'] ?? 0) > 0) {
+                if (!empty($capabilities['correct'])
+                    && ((int) ($revision['journal_entry_id'] ?? 0) > 0 || ($revision['decision'] ?? '') === 'carry')) {
                     $forms .= $this->operation($userId, $month, 'correct', $revision, $posted, $csrf);
                 }
             }
@@ -553,16 +556,21 @@ HTML;
         $reason = $this->e($input['reason'] ?? ($intent === 'prepare' ? ($revision['reason'] ?? '') : ''));
         $reference = $this->e($input['external_reference'] ?? '');
         $financial = (int) ($revision['payroll_minutes'] ?? 0) !== 0;
+        $carryCorrection = $intent === 'correct' && ($revision['decision'] ?? '') === 'carry';
         $title = match ($intent) {
             'confirm' => $financial ? 'Externe Lohnabrechnung bestätigen' : 'Stundenbehandlung bestätigen',
             'prepare' => 'Vorbereitete Position erneut prüfen',
-            'correct' => 'Bestätigten Lohnausgleich berichtigen',
+            'correct' => $carryCorrection ? 'Stundenbehandlung berichtigen' : 'Bestätigten Lohnausgleich berichtigen',
             'finalize' => 'Lohnnachweis festschreiben',
             default => 'Entwurf oder Vorbereitung zurücknehmen',
         };
         $description = $this->e(self::DECISIONS[$revision['decision'] ?? ''] ?? 'Zeitkontobewegung')
             . ' · ' . $this->e($this->time($revision['payroll_minutes'] ?? 0, true)) . ' Lohnstunden';
-        $dateField = $intent === 'correct' ? '<label><span>Wirksamkeitsdatum der Korrektur</span><input type="date" name="effective_date" value="' . $effective . '" required></label>' : '';
+        if ($carryCorrection) {
+            $description = 'Sie berichtigen die gespeicherte Entscheidung zur Stundenbehandlung. Die Bewegung im Zeitkonto und in der Lohnabrechnung beträgt jeweils 0 Stunden.';
+        }
+        $dateField = $intent === 'correct' && !$carryCorrection
+            ? '<label><span>Wirksamkeitsdatum der Korrektur</span><input type="date" name="effective_date" value="' . $effective . '" required></label>' : '';
         $referenceField = in_array($intent, ['confirm', 'correct'], true) && $financial
             ? '<label><span>Externe Referenz oder Belegnummer</span><input name="external_reference" maxlength="250" value="' . $reference . '" required></label>' : '';
         $choices = '';
@@ -634,7 +642,7 @@ HTML;
     }
 
     private function evidence(
-        int $userId, string $month, array $revisions, ?array $selected, array $capabilities,
+        int $userId, string $month, array $basis, array $revisions, ?array $selected, array $capabilities, bool $enabled,
     ): string {
         if ($revisions === [] && $selected === null) {
             return '';
@@ -666,7 +674,13 @@ HTML;
             $exports = '';
             if (!empty($capabilities['export'])) {
                 $url = self::BASE . '/users/' . $userId . '/export?month=' . $month . '&revision_id=' . $id;
-                foreach (['pdf' => 'PDF', 'xlsx' => 'Excel', 'csv' => 'Lohnposition (CSV)'] as $format => $label) {
+                $formats = ['pdf' => 'PDF', 'xlsx' => 'Excel'];
+                if (PayrollDocumentExportService::hasPayrollPosition($selected)
+                    && ($selected['state'] !== 'prepared' || ($enabled && in_array($id, array_column($revisions, 'id'), true)
+                        && $selected['source_hash'] === ($basis['source_hash'] ?? null)))) {
+                    $formats['csv'] = 'Lohnposition (CSV)';
+                }
+                foreach ($formats as $format => $label) {
                     $exports .= '<a class="button button-secondary" href="' . $this->e($url . '&format=' . $format) . '">' . $label . '</a>';
                 }
             }

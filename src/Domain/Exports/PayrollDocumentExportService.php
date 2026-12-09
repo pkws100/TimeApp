@@ -199,10 +199,16 @@ final class PayrollDocumentExportService
         }
     }
 
+    public static function hasPayrollPosition(array $revision): bool
+    {
+        return (int) ($revision['payroll_minutes'] ?? 0) !== 0
+            && in_array($revision['decision'] ?? null, ['deduction', 'payout'], true)
+            && in_array($revision['state'] ?? null, ['prepared', 'confirmed', 'finalized', 'corrected'], true);
+    }
+
     private function csv(array $revision, array $basis, string $reference): string
     {
-        if (!in_array($revision['decision'], ['deduction', 'payout'], true)
-            || !in_array($revision['state'], ['prepared', 'confirmed', 'finalized', 'corrected'], true)) {
+        if (!self::hasPayrollPosition($revision)) {
             throw new InvalidArgumentException('Für diesen Nachweis gibt es keine exportierbare Lohnposition.');
         }
         $stream = fopen('php://temp', 'w+b');

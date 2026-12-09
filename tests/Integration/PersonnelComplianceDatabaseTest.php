@@ -555,6 +555,7 @@ final class PersonnelComplianceDatabaseTest extends TestCase
         $appointmentTables = ['appointment_participants', 'appointments'];
         $dispatchTables = ['appointment_dispatches', 'appointment_dispatch_recipients'];
         $checkoutTable = 'work_time_automatic_checkouts';
+        $payrollTable = 'payroll_revisions';
         $tablesByName = array_column($manifest['database']['tables'], null, 'table');
         foreach ($appointmentTables as $table) {
             self::assertArrayHasKey($table, $tablesByName);
@@ -566,6 +567,8 @@ final class PersonnelComplianceDatabaseTest extends TestCase
         }
         self::assertArrayHasKey($checkoutTable, $tablesByName);
         self::assertSame('[]', $zip->getFromName('database/' . $checkoutTable . '.json'));
+        self::assertArrayHasKey($payrollTable, $tablesByName);
+        self::assertSame('[]', $zip->getFromName('database/' . $payrollTable . '.json'));
         $appointments = json_decode($zip->getFromName('database/appointments.json'), true, flags: JSON_THROW_ON_ERROR);
         $participants = json_decode($zip->getFromName('database/appointment_participants.json'), true, flags: JSON_THROW_ON_ERROR);
         self::assertCount(1, $appointments);
@@ -617,7 +620,7 @@ final class PersonnelComplianceDatabaseTest extends TestCase
 
         self::assertTrue($zip->open($legacyPath));
         $legacyManifest['schema_version'] = '20261124123000_appointment_dispatch_project_scope';
-        $postCheckoutTables = ['wawi_approved_time_events', 'pending_work_punches'];
+        $postCheckoutTables = ['wawi_approved_time_events', 'pending_work_punches', $payrollTable];
         $legacyManifest['database']['tables'] = array_values(array_filter(
             $legacyManifest['database']['tables'],
             static fn (array $entry): bool => !in_array($entry['table'], $postCheckoutTables, true)

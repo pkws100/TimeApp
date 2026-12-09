@@ -170,7 +170,9 @@ final class PayrollWorkflowService
         if (in_array($intent, ['prepare', 'confirm'], true) && $decision !== 'carry') {
             $effectiveDate ??= $basis['period_end'];
         }
-        if ($intent === 'manual' || $intent === 'correct') {
+        if ($intent === 'correct' && $decision === 'carry') {
+            $effectiveDate = null;
+        } elseif ($intent === 'manual' || $intent === 'correct') {
             $effectiveDate = $command['effective_date'] ?? $today;
         } elseif ($confirmPrepared || $intent === 'finalize' || $intent === 'discard') {
             $effectiveDate = $head['effective_date'];
@@ -213,7 +215,9 @@ final class PayrollWorkflowService
         if ($intent === 'confirm' && $this->financial($decision) && !$confirmPrepared) {
             $errors[] = 'Bitte bereiten Sie die finanzielle Position vor, bevor Sie die externe Lohnabrechnung bestätigen.';
         }
-        if ($confirmPrepared && !hash_equals($head['source_hash'], (string) $basis['source_hash'])) {
+        if ($confirmPrepared && $this->financial($decision) && in_array('period_closed', array_column($basis['blockers'], 'code'), true)) {
+            $errors[] = 'Gleichen Sie die vorbereitete Position mit der Lohnstelle ab. Lassen Sie eine bereits umgesetzte Position extern berichtigen und dokumentieren Sie den Abgleich bei der Rücknahme.';
+        } elseif ($confirmPrepared && !hash_equals($head['source_hash'], (string) $basis['source_hash'])) {
             $errors[] = 'Die vorbereitete Berechnungsbasis hat sich geändert. Bitte bereiten Sie dieselbe Position erneut vor und prüfen Sie die externe Abrechnung.';
         }
         if ($intent === 'prepare' && $previousState === 'prepared'
@@ -229,7 +233,8 @@ final class PayrollWorkflowService
         if ($intent === 'manual' && $amount === 0) {
             $errors[] = 'Bitte geben Sie einen positiven Stundenbetrag ein.';
         }
-        if ($intent === 'correct' && $original['effective_date'] !== null && $effectiveDate < $original['effective_date']) {
+        if ($intent === 'correct' && $original['journal_minutes'] !== 0
+            && $original['effective_date'] !== null && $effectiveDate < $original['effective_date']) {
             $errors[] = 'Die Berichtigung muss am oder nach dem Wirksamkeitsdatum des Ursprungsvorgangs liegen.';
         }
         if ($journalMinutes !== 0 && !in_array($intent, ['draft', 'discard', 'finalize'], true)) {

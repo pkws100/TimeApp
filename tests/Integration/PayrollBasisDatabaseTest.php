@@ -8,6 +8,7 @@ use App\Domain\Calendar\CalendarPolicyService;
 use App\Domain\Payroll\PayrollBasisService;
 use App\Domain\TimeAccounts\AccountJournalService;
 use App\Domain\TimeAccounts\EmployeeAccountCutoverService;
+use App\Domain\TimeAccounts\TimeAccountService;
 use DateTimeImmutable;
 use DateTimeZone;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -56,6 +57,13 @@ final class PayrollBasisDatabaseTest extends MariaDbTestCase
         self::assertSame(($openingHours + $expectedHours) * 60, $basis['cumulative_balance_minutes']);
         self::assertSame([], $basis['journal_entries']);
         self::assertSame([], $basis['closures']);
+        if ($absenceType === 'vacation' && $absenceDays > 0) {
+            $vacation = (new TimeAccountService($this->connection(), new CalendarPolicyService($this->connection())))
+                ->vacationYearAsOf($employee, 2025, '2025-06-30');
+            self::assertSame(30.0, $vacation['opening_balance_days']);
+            self::assertSame(5.0, $vacation['approved_taken_past_days']);
+            self::assertSame(25.0, $vacation['remaining_at_date_days']);
+        }
     }
 
     public static function monthExamples(): iterable

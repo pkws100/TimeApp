@@ -188,7 +188,17 @@ jobs:
         id: real-account-workflow
         env:
           UI_REVIEW_ARTIFACT_DIR: ${{ runner.temp }}/timeapp-real-account-diagnostics
+          UI_PAYROLL_REVIEW_DIR: ${{ github.event_name == 'workflow_dispatch' && format('{0}/timeapp-payroll-review', runner.temp) || '' }}
         run: npm run ui:test:real
+
+      - name: Upload synthetic payroll UI screenshots
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && (steps.real-account-workflow.outcome == 'success' || steps.real-account-workflow.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: payroll-ui-review-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/timeapp-payroll-review/*.png
+          if-no-files-found: ignore
+          retention-days: 5
 
       - name: Upload isolated browser failure diagnostics
         if: ${{ failure() && (steps.real-account-workflow.outcome == 'failure' || steps.accounting-document-workflow.outcome == 'failure') }}

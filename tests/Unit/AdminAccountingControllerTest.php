@@ -53,10 +53,12 @@ final class AdminAccountingControllerTest extends TestCase
             [['id' => 7, 'employee_number' => 'M-7', 'first_name' => 'Nina', 'last_name' => 'Feld']],
             '',
             '',
-            'csrf-token'
+            'csrf-token',
+            null,
         );
 
         self::assertStringContainsString('/admin/accounting/export', $html);
+        self::assertStringNotContainsString('/admin/accounting/payroll', $html);
         self::assertStringContainsString('format=pdf', $html);
         self::assertStringContainsString('format=xlsx', $html);
         self::assertStringContainsString('format=zip', $html);

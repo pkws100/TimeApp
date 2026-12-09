@@ -9,6 +9,7 @@ use App\Domain\Payroll\PayrollWorkflowService;
 use App\Domain\TimeAccounts\AccountJournalService;
 use App\Domain\TimeAccounts\EmployeeAccountCutoverService;
 use App\Domain\Timesheets\TimesheetWriteGuard;
+use App\Presentation\Admin\PayrollRenderer;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use PDOException;
@@ -72,10 +73,13 @@ final class PayrollWorkflowDatabaseTest extends MariaDbTestCase
         self::assertSame(-480, $final['month_after_minutes']);
         self::assertSame($confirmed['basis'], $final['basis']);
 
-        $correction = $this->save($service, $user, $actor, [
+        $correctionCommand = [
             'intent' => 'correct', 'revision_id' => $final['id'], 'effective_date' => '2026-03-10', 'reason' => 'Korrigierte Stundenabrechnung',
             'external_reference' => 'Test-Korrektur-2026-03', 'confirmed' => true, 'request_id' => 'correction-2026-02',
-        ]);
+        ];
+        $correctToken = $service->preview($user, self::MONTH, $correctionCommand, $actor, self::SECRET)['preview_token'];
+        $correction = $service->commit($user, self::MONTH, $correctionCommand, $actor, self::SECRET, $correctToken);
+        self::assertSame($correction, $service->commit($user, self::MONTH, $correctionCommand, $actor, self::SECRET, $correctToken));
         self::assertSame('corrected', $correction['state']);
         self::assertSame(-600, $correction['journal_minutes']);
         self::assertSame(600, $correction['payroll_minutes']);
@@ -189,7 +193,7 @@ final class PayrollWorkflowDatabaseTest extends MariaDbTestCase
 
     public function testDraftWithoutCutoverCanBeAdoptedAfterSetupAndCarryDoesNotWriteNullJournal(): void
     {
-        [$user, $actor, , $service] = $this->fixture(withCutover: false);
+        [$user, $actor, , $service, , $cutovers] = $this->fixture(withCutover: false);
         $draft = $this->save($service, $user, $actor, ['intent' => 'draft', 'decision' => 'carry', 'request_id' => 'uncut-draft-test']);
         self::assertNull($draft['cutover_id']);
         $cutover = $this->createCutover($user, $actor, 0);
@@ -202,6 +206,35 @@ final class PayrollWorkflowDatabaseTest extends MariaDbTestCase
             'intent' => 'confirm', 'revision_id' => $prepared['id'], 'confirmed' => true, 'request_id' => 'carry-confirm-2026',
         ]);
         self::assertNull($confirmed['journal_entry_id']);
+        self::assertSame(0, $this->journalCount($user));
+
+        $final = $this->save($service, $user, $actor, [
+            'intent' => 'finalize', 'revision_id' => $confirmed['id'], 'confirmed' => true, 'request_id' => 'carry-finalize-2026',
+        ]);
+        foreach ([$confirmed, $final] as $entry) {
+            $html = (new PayrollRenderer())->detail(
+                $user, self::MONTH, $entry['basis'], [$entry], $entry, [], null, [], '', 'synthetic-csrf',
+                ['correct' => true, 'export' => true], null, true,
+            );
+            self::assertStringContainsString('Stundenbehandlung berichtigen', $html);
+            self::assertStringContainsString('name="intent" value="correct"', $html);
+            self::assertStringNotContainsString('Wirksamkeitsdatum der Korrektur', $html);
+            self::assertStringNotContainsString('Externe Referenz oder Belegnummer', $html);
+            self::assertStringContainsString('format=pdf', $html);
+            self::assertStringNotContainsString('format=csv', $html);
+        }
+        $this->assertBlocked(fn () => $cutovers->reverse($cutover, $actor, 'Test'), 'bestätigte Lohnvorgänge');
+        $corrected = $this->save($service, $user, $actor, [
+            'intent' => 'correct', 'revision_id' => $final['id'], 'reason' => 'Stundenbehandlung erneut prüfen',
+            'confirmed' => true, 'request_id' => 'carry-correction-2026',
+        ]);
+        self::assertSame('corrected', $corrected['state']);
+        self::assertNull($corrected['effective_date']);
+        self::assertSame(0, $corrected['payroll_minutes']);
+        self::assertSame(0, $corrected['journal_minutes']);
+        self::assertNull($corrected['journal_entry_id']);
+        self::assertSame($final, $service->revision($final['id'], $user, self::MONTH));
+        self::assertSame('reversed', $cutovers->reverse($cutover, $actor, 'Test')['status']);
         self::assertSame(0, $this->journalCount($user));
     }
 
@@ -230,6 +263,55 @@ final class PayrollWorkflowDatabaseTest extends MariaDbTestCase
         self::assertSame(0, $waiver['month_after_minutes']);
         self::assertSame(0, $waiver['payroll_minutes']);
         self::assertSame('payroll_waiver', $journal->timeEntry($waiver['journal_entry_id'])['entry_type']);
+    }
+
+    public function testFullDeductionSettlesOnlyTheSelectedMonthAndOpposingCarryBlocksPayout(): void
+    {
+        [$user, $actor, , $service] = $this->fixture(opening: -300);
+        $prepared = $this->save($service, $user, $actor, $this->prepareCommand('deduction', 18));
+        $confirmed = $this->save($service, $user, $actor, $this->confirmCommand($prepared['id']) + ['confirmed' => true]);
+        self::assertSame(-1380, $confirmed['cumulative_before_minutes']);
+        self::assertSame(-300, $confirmed['cumulative_after_minutes']);
+        self::assertSame(0, $confirmed['month_after_minutes']);
+        self::assertSame(1080, $confirmed['journal_minutes']);
+        self::assertSame(-1080, $confirmed['payroll_minutes']);
+
+        [$user, $actor, , $service] = $this->fixture(opening: -1200, weeklyTarget: 2.5);
+        $opposed = $service->preview($user, self::MONTH, $this->prepareCommand('payout', 7), $actor, self::SECRET);
+        self::assertSame(720, $opposed['month_before_minutes']);
+        self::assertSame(-480, $opposed['cumulative_before_minutes']);
+        self::assertStringContainsString('kumulierte Zeitkontostand', implode(' ', $opposed['errors']));
+        self::assertSame('', $opposed['preview_token']);
+        self::assertSame(0, $this->journalCount($user));
+    }
+
+    public function testConsecutivePartialDeductionsRespectTheRemainingBalanceAndDiscardIsIdempotent(): void
+    {
+        [$user, $actor, , $service] = $this->fixture();
+        $prepared = $this->save($service, $user, $actor, $this->prepareCommand('deduction', 10));
+        $discard = [
+            'intent' => 'discard', 'revision_id' => $prepared['id'], 'reason' => 'Extern nicht abgerechnet',
+            'request_id' => 'discard-2026-02', 'confirmed' => true,
+        ];
+        $token = $service->preview($user, self::MONTH, $discard, $actor, self::SECRET)['preview_token'];
+        $void = $service->commit($user, self::MONTH, $discard, $actor, self::SECRET, $token);
+        self::assertSame('void', $void['state']);
+        self::assertSame($void, $service->commit($user, self::MONTH, $discard, $actor, self::SECRET, $token));
+        self::assertSame(0, $this->journalCount($user));
+
+        foreach ([10, 7] as $hours) {
+            $prepared = $this->save($service, $user, $actor, array_replace($this->prepareCommand('deduction', $hours), ['request_id' => 'partial-prepare-' . $hours]));
+            $confirmed = $this->save($service, $user, $actor, array_replace($this->confirmCommand($prepared['id']), [
+                'request_id' => 'partial-confirm-' . $hours, 'confirmed' => true,
+            ]));
+            self::assertSame(-$hours * 60, $confirmed['payroll_minutes']);
+        }
+        self::assertSame(-480, $confirmed['month_before_minutes']);
+        self::assertSame(-60, $confirmed['month_after_minutes']);
+        $overbook = $service->preview($user, self::MONTH, array_replace($this->prepareCommand('deduction', 2), ['request_id' => 'reject-overbooking']), $actor, self::SECRET);
+        self::assertSame('', $overbook['preview_token']);
+        self::assertStringContainsString('Restbasis', implode(' ', $overbook['errors']));
+        self::assertSame(2, $this->journalCount($user));
     }
 
     private function fixture(int $opening = 0, bool $withCutover = true, float $weeklyTarget = 10): array

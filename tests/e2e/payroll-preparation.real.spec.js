@@ -1,8 +1,23 @@
 const { test, expect } = require('@playwright/test');
+const { mkdir } = require('node:fs/promises');
+const { join } = require('node:path');
 
 const root = '/admin/accounting/payroll';
 const month = process.env.UI_TEST_PAYROLL_MONTH;
 const detail = (userId) => root + '/users/' + userId + '?month=' + month;
+
+async function reviewScreenshot(page, locator, fileName, viewport) {
+  const directory = process.env.UI_PAYROLL_REVIEW_DIR;
+  if (!directory) return;
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const previous = page.viewportSize();
+  await page.setViewportSize(viewport);
+  try {
+    await locator.screenshot({ path: join(directory, fileName), animations: 'disabled' });
+  } finally {
+    if (previous) await page.setViewportSize(previous);
+  }
+}
 
 async function login(page) {
   await page.goto('/admin/login');
@@ -24,6 +39,9 @@ async function prepare(page, decision, hours) {
   await form.getByRole('button', { name: 'Ausgleich prüfen', exact: true }).click();
   const preview = page.getByRole('region', { name: /Prüfen und übernehmen/ });
   await preview.getByRole('checkbox', { name: /Zulässigkeit und genehmigte Stunden/ }).check();
+  if (decision === 'Minusstunden in der Lohnabrechnung abziehen') {
+    await reviewScreenshot(page, preview, 'teilabzug-vorschau.png', { width: 1440, height: 900 });
+  }
   await preview.getByRole('button', { name: 'Für Lohnabrechnung vorbereiten', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Für die Lohnabrechnung vorbereitet.' })).toBeVisible();
 }
@@ -65,6 +83,11 @@ test.describe('real payroll preparation', () => {
 
   test('deducts and pays parts of two employees’ monthly balances after external confirmation', async ({ page }) => {
     await login(page);
+    const employeeId = process.env.UI_TEST_PAYROLL_DEDUCTION_ID;
+    const withoutCsrf = await page.request.post(root + '/users/' + employeeId + '/transition?month=' + month, {
+      form: { intent: 'draft', decision: 'carry', request_id: 'test-missing-csrf' },
+    });
+    expect(withoutCsrf.status()).toBe(419);
     await page.goto('/admin/accounting?period=' + month);
     await page.getByRole('link', { name: 'Lohnvorbereitung', exact: true }).first().click();
     await expect(page.getByLabel('Monat', { exact: true })).toHaveValue(month);
@@ -72,6 +95,7 @@ test.describe('real payroll preparation', () => {
     await page.getByRole('button', { name: 'Monat anzeigen', exact: true }).click();
     const employee = page.getByRole('article', { name: 'UI Lohnabzug', exact: true });
     await expect(employee).toContainText('−18:00 h');
+    await reviewScreenshot(page, page.locator('[data-payroll-page]'), 'monatsuebersicht.png', { width: 1440, height: 900 });
     await employee.getByRole('link', { name: /Abrechnung prüfen/ }).click();
     await expect(page).toHaveURL(detail(process.env.UI_TEST_PAYROLL_DEDUCTION_ID));
 
@@ -90,6 +114,11 @@ test.describe('real payroll preparation', () => {
     await page.getByRole('link', { name: 'Nachweis ansehen', exact: true }).last().click();
     await expect(page.getByRole('heading', { name: 'Gespeicherter Lohnnachweis', exact: true })).toBeVisible();
     await expect(page.locator('#lohnnachweis')).toContainText('TEST-Auszahlung-0307');
+    const revisionId = new URL(page.url()).searchParams.get('revision_id');
+    expect(revisionId).toBeTruthy();
+    const wrongEmployee = await page.request.get(detail(employeeId) + '&revision_id=' + revisionId);
+    expect(wrongEmployee.status()).toBe(404);
+    expect(await wrongEmployee.text()).not.toContain('TEST-Auszahlung-0307');
   });
 
   test('retains a draft through booking correction, rejects stale input and books corrections without signed fields', async ({ page, context }) => {
@@ -141,6 +170,7 @@ test.describe('real payroll preparation', () => {
 
     await page.getByRole('button', { name: 'Dunkel', exact: true }).press('Enter');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await reviewScreenshot(page, page.locator('#payroll-times'), 'mitarbeiterzeiten-mobil-dunkel.png', { width: 390, height: 844 });
     for (const width of [390, 768]) {
       await page.setViewportSize({ width, height: 844 });
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
