@@ -181,6 +181,20 @@ final class PayrollBasisDatabaseTest extends MariaDbTestCase
         self::assertNotContains('booking_overlap', array_column($resolvedOverlap['blockers'], 'code'));
     }
 
+    public function testUnassignedJournalFromThePreviousMonthBlocksFinancialSettlement(): void
+    {
+        $employee = $this->weeklyEmployee();
+        $this->cutover($employee);
+        $this->connection()->execute(
+            'INSERT INTO time_account_entries (user_id, effective_date, minutes, entry_type, description)
+             VALUES (:employee, "2025-06-26", 1800, "manual_adjustment", "Historische ungeklärte Zuordnung")',
+            ['employee' => $employee],
+        );
+        $basis = $this->basis()->month($employee, '2025-07', new DateTimeImmutable('2025-08-02', new DateTimeZone('Europe/Berlin')));
+        self::assertSame(0, $basis['journal_minutes']);
+        self::assertContains('journal_ambiguous', array_column($basis['blockers'], 'code'));
+    }
+
     private function basis(): PayrollBasisService
     {
         return new PayrollBasisService($this->connection());

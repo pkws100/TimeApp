@@ -153,6 +153,15 @@ Upload-Grenzen:
 
 ## Erstsetup und Updates
 
+Die Lohnvorbereitung verwendet `PAYROLL_PREPARATION_ENABLED=false` als
+Standard. Vor einer separaten Freigabe den geschützten Datenbanksicherungspunkt
+prüfen, die additive Phinx-Migration `20261209100000` anwenden und die
+Lohnrechte ausdrücklich an zuständige Rollen vergeben. Den neuen Ablauf zuerst
+mit synthetischen Konten in der Testumgebung abnehmen. Mit ausgeschaltetem Flag
+bleiben bereits bestätigte Nachweise für Berechtigte lesbar. Ein Schema-Rücklauf
+ist gesperrt. Systembackups mit Lohnhistorie benötigen zusätzlich
+`payroll.view`, `time_accounts.view` und `reports.accounting.export`.
+
 Fuer wiederkehrende Updates ist `bin/update-prod.sh` der Standardpfad. Das
 Skript validiert Compose, baut das Image, stellt den Datenbankdienst bereit,
 fuehrt Migrationen und den idempotenten Referenz-Seeder mit dem neuen Web-Image

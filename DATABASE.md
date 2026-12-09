@@ -14,6 +14,7 @@
 - `company_settings`
 - `timesheets`, `timesheet_customer_signatures`, `absence_periods`, `absence_period_change_log`
 - `employee_account_cutovers`, `time_account_entries`, `vacation_account_entries`
+- `payroll_revisions` für Entwürfe, Lohnpositionen, Bestätigungen, Berichtigungen und Nachweise
 
 ## Fachliche Leitlinien
 - Rollen und Berechtigungen sind getrennt modelliert, damit Backend-Rechte, Projektrechte und Exportrechte sauber kombiniert werden koennen.
@@ -39,6 +40,9 @@
 - `time_account_entries` und `vacation_account_entries` sind unveraenderliche Journale fuer Eroeffnungen, manuelle Korrekturen, Auszahlungen, Verfall und Gegenbuchungen. Fehler werden durch `reversal`-Buchungen mit `reversal_of_id` korrigiert, nicht durch Bearbeiten oder Loeschen alter Journalzeilen.
 - Stichtagsfinalisierungen speichern fachliche Nullwerte weiterhin im Stichtagsdatensatz und Protokoll, erzeugen dafuer aber keine wirkungslosen Journalzeilen. Revidierungen gleichen nur offene, von null verschiedene Ursprungsbuchungen aus; bereits ausgeglichene Eintraege und Reversal-Zeilen werden nicht erneut verarbeitet.
 - Journalzeilen tragen `cutover_id` und gehoeren dadurch zu genau einer Stichtagsgeneration. Aktive Zeit- und Urlaubskontoberechnungen verwenden nur Eintraege der aktiven finalen Generation; revidierte Generationen bleiben historisch erhalten, sind aber aus aktiven Salden ausgeschlossen.
+- Die additive Migration `20261209100000` bindet `payroll_revisions` an Mitarbeiter, Kalendermonat, Stichtagsgeneration und Vorgang. Jeder Übergang fügt eine unveränderliche Revision mit Quelldaten, Prüfsumme, Akteur und Zeitpunkt hinzu. Eindeutige Auftrags-IDs und Vorgänger verhindern Doppelbuchungen und verzweigte Historien. Ein Entwurf ohne Stichtag kann später in die aktive Generation übernommen werden.
+- `payroll_deduction` und `payroll_waiver` buchen positive, `payroll_payout` negative Zeitkontominuten. Die Lohnposition bleibt ein eigenes Stundenfeld. Übertrag und Vorbereitung erzeugen keine Journalzeilen. Die Bestätigung und ihr Journal schreiben atomar unter dem Mitarbeiter-Stichtagslock und anschließendem Accounting-Lock. `payroll_revision` als Quelle verhindert freie Gegenbuchungen. Die Berichtigung verweist auf den Ursprung und wirkt im gewählten offenen Zeitraum.
+- Lohnnachweise speichern eigene versionierte Snapshots. Ein passender bestehender Zeitabschluss kann per ID und Hash referenziert werden. `document_summary_json`, Projekt- und WaWi-Daten bleiben unverändert. Systembackups mit Lohnhistorie erfordern zusätzlich Lohn- und Exportrechte und kennzeichnen gespeicherte sensible Felder.
 - Das `leave_year` des aktiven Stichtags wird direkt aus `annual_leave_entitlement_days`, `leave_carryover_days` und `opening_remaining_leave_days` des Stichtagsdatensatzes berechnet. Der implizite Eroeffnungsausgleich ist `opening_remaining_leave_days - annual_leave_entitlement_days - leave_carryover_days`; Stichtags-Journalzeilen derselben Werte werden nicht noch einmal addiert.
 - Fuer Jahre nach dem Stichtagsjahr erzeugt `VacationAccountYearService` weiterhin je Generation und Jahr eine idempotente Journaleroeffnung aus den damaligen User-Vorschlagswerten. Ein Stichtagsjahr gilt auch ohne Null-Journalzeilen als bereits eroeffnet.
 - Admins koennen finale und revidierte Generationen getrennt lesen. Die Mitarbeiter-/Stichtag-Zuordnung wird serverseitig geprueft; historische Journale sind read-only, waehrend Mitarbeiter-API und aktive Salden ausschliesslich die eigene aktive Generation verwenden.

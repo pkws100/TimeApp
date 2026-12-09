@@ -46,6 +46,7 @@ while ((int) $restoreDateValue->format('N') !== 1) {
 $restoreDate = $restoreDateValue->format('Y-m-d');
 $appointmentSpec = 'tests/e2e/appointments.real.spec.js';
 $appointmentDispatchSpec = 'tests/e2e/appointment-dispatch.real.spec.js';
+$payrollSpec = 'tests/e2e/payroll-preparation.real.spec.js';
 $selectedSpec = trim((string) getenv('UI_REAL_TEST_SPEC'));
 $withAppointmentDispatch = $selectedSpec === '' || $selectedSpec === $appointmentDispatchSpec;
 $withAppointments = $withAppointmentDispatch || $selectedSpec === $appointmentSpec;
@@ -482,6 +483,11 @@ try {
 
     $billingFixture = require base_path('tests/Support/accounting-documents-fixture.php');
     $billingFixture = $billingFixture($connection, $userIds['ui-billing@example.test'], $adminId, $workTimePolicies);
+    $payrollFixture = [];
+    if ($selectedSpec === '' || $selectedSpec === $payrollSpec) {
+        $createPayrollFixture = require base_path('tests/Support/payroll-preparation-fixture.php');
+        $payrollFixture = $createPayrollFixture($connection, $adminId, $passwordHash);
+    }
 
     $listener = stream_socket_server('tcp://127.0.0.1:0', $errorCode, $errorMessage);
     if (!is_resource($listener)) {
@@ -496,6 +502,7 @@ try {
         'DB_OVERRIDE_FILE' => $overrideFile,
         'SESSION_SECURE_COOKIE' => 'false',
         'WORK_TIME_WINDOWS_ENABLED' => 'true',
+        'PAYROLL_PREPARATION_ENABLED' => $payrollFixture !== [] ? 'true' : 'false',
         'UI_EXPORT_DIAGNOSTICS' => '1',
     ]);
     $router = 'tests/Support/php-server-router.php';
@@ -573,6 +580,11 @@ try {
         'UI_TEST_BILLING_USER_ID' => (string) $userIds['ui-billing@example.test'],
         'UI_TEST_BILLING_PERIOD' => $billingFixture['period'],
         'UI_TEST_BILLING_PROJECT_ID' => (string) $billingFixture['project_id'],
+        'UI_TEST_PAYROLL_MONTH' => (string) ($payrollFixture['month'] ?? ''),
+        'UI_TEST_PAYROLL_DEDUCTION_ID' => (string) ($payrollFixture['deduction'] ?? ''),
+        'UI_TEST_PAYROLL_PAYOUT_ID' => (string) ($payrollFixture['payout'] ?? ''),
+        'UI_TEST_PAYROLL_BLOCKER_ID' => (string) ($payrollFixture['blocker'] ?? ''),
+        'UI_TEST_PAYROLL_BLOCKER_DATE' => (string) ($payrollFixture['blocker_date'] ?? ''),
         'UI_TEST_FORM_PROJECT_ID' => (string) $formProjectId,
         'UI_TEST_FORM_MATERIAL_ID' => (string) $formMaterialId,
         'UI_TEST_FORM_OTHER_USER_ID' => (string) $paginationUserId,
@@ -633,6 +645,7 @@ try {
         'tests/e2e/pause-models.real.spec.js',
         'tests/e2e/pause-controls.real.spec.js',
         'tests/e2e/accounting-documents.real.spec.js',
+        $payrollSpec,
         $appointmentSpec,
         $appointmentDispatchSpec,
     ];

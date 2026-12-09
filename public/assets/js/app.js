@@ -4147,7 +4147,8 @@
         const rows = [];
 
         timeEntries.forEach((entry) => {
-            rows.push('<div class="app-info-row"><span>' + escapeHtml(entry.effective_date || '') + ' · Zeit</span><strong>' + escapeHtml(formatSignedMinutes(Number(entry.minutes || 0))) + '</strong></div>');
+            const label = entry.source_type === 'payroll_revision' ? entry.entry_label || 'Lohnausgleich' : 'Zeit';
+            rows.push('<div class="app-info-row"><span>' + escapeHtml(entry.effective_date || '') + ' · ' + escapeHtml(label) + '</span><strong>' + escapeHtml(formatSignedMinutes(Number(entry.minutes || 0))) + '</strong></div>');
         });
 
         vacationEntries.forEach((entry) => {

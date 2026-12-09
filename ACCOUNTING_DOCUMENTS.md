@@ -57,3 +57,21 @@ Projektbezogene Dokumente enthalten die Buchungen und deren zugehörige Arbeitsz
 ## Zeitkontenexport
 
 Unter `/admin/time-accounts` enthalten PDF, Excel und CSV zusätzlich datierte Urlaubs- und Kernarbeitszeitangaben. Vorhandene CSV- und Excel-Spalten behalten ihre Reihenfolge und Bedeutung. Die ergänzten Spalten unterscheiden genommenen, insgesamt gebuchten und künftig genehmigten Urlaub ausdrücklich. PDF gruppiert die Werte je Mitarbeiter in lesbare Abschnitte. Excel enthält Filter, fixierte Überschriften und Lesehinweise.
+
+## Nachweise zur Lohnvorbereitung
+
+Unter `/admin/accounting/payroll` führt der Mitarbeitermonat zu getrennten
+PDF- und Excel-Nachweisen. Sie zeigen Vertragssoll, effektives Soll, echte
+Nettoarbeit, Abwesenheitsgutschriften, Vortrag, Journalbewegungen und
+Restdifferenz. Excel verwendet numerische Dezimalstunden. Der CSV-Export
+enthält ausschließlich exportierbare Lohnpositionen mit stabiler Referenz,
+Revision und vorzeichenbehafteten Stunden.
+
+Der Status kennzeichnet Entwurf, Vorbereitung, externe Bestätigung,
+Festschreibung und Berichtigung. Ein erneuter Download liest dieselbe
+Revision. Eine Festschreibung kann den passenden Zeitabschluss per ID und
+Hash referenzieren. Projektbezogene Dateien, WaWi und alte Abschlusssnapshots
+behalten ihren bisherigen Inhalt. Ohne archivierten Lohnnachweis ist dieser
+für die historische Periode nicht verfügbar.
+
+Der Einstieg und die Bedienfolge stehen in der [Anleitung für die Lohnstelle](docs/LOHNVORBEREITUNG_BEDIENUNG.md).

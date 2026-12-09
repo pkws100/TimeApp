@@ -220,6 +220,9 @@ Update-Helper ausfuehren:
 bin/update-native.sh
 ```
 
+Die optionale Lohnvorbereitung bleibt standardmäßig deaktiviert
+(`PAYROLL_PREPARATION_ENABLED=false`). [Bedienung und Rechte](docs/LOHNVORBEREITUNG_BEDIENUNG.md)
+
 Das Script installiert Composer-Abhaengigkeiten, fuehrt `vendor/bin/phinx
 migrate -c phinx.php` aus, spielt den idempotenten Referenz-Seeder ein und
 prueft anschliessend kritische Schema- und Rechte-Backfills.

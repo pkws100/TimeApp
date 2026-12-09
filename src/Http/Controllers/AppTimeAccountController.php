@@ -55,10 +55,25 @@ final class AppTimeAccountController
         $year = (int) $request->query('year', (int) date('Y'));
         $limit = max(1, min(100, (int) $request->query('limit', 50)));
         $page = max(1, (int) $request->query('page', 1));
+        $entries = $this->timeAccountService->journalEntries((int) $user['id'], $year, $limit, $page);
+        foreach ($entries['time_entries'] as &$entry) {
+            if (($entry['source_type'] ?? '') !== 'payroll_revision') {
+                continue;
+            }
+            $entry['entry_label'] = match ($entry['entry_type']) {
+                'payroll_deduction', 'payroll_payout' => 'Über die Lohnabrechnung ausgeglichen',
+                'payroll_waiver' => 'Bei voller Vergütung ausgeglichen',
+                default => 'Lohnausgleich berichtigt',
+            };
+            foreach (['description', 'source_id', 'created_by_user_id', 'approved_by_user_id', 'creator_first_name', 'creator_last_name', 'payroll_month'] as $privateKey) {
+                unset($entry[$privateKey]);
+            }
+        }
+        unset($entry);
 
         return Response::json([
             'ok' => true,
-            'data' => $this->timeAccountService->journalEntries((int) $user['id'], $year, $limit, $page),
+            'data' => $entries,
         ]);
     }
 }

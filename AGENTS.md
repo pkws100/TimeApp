@@ -398,6 +398,8 @@ Die vollstaendige offene Aufgabenliste steht in `PROJECTS.md`.
 
 ## 17. Kurzfazit fuer neue Laeufe
 
+- Lohnvorbereitung ist mit `PAYROLL_PREPARATION_ENABLED=false` standardmäßig deaktiviert. Monatsbasis aus Nettoarbeit, gespeicherten Abwesenheitsgutschriften, effektivem Soll und Journal; Kernzeit bleibt separate Vorschau. Finanzielle Bewegungen entstehen erst nach externer Bestätigung. Neue Payroll-Systemtypen und deren Gegenbuchungen sind an unveränderliche `payroll_revisions` und die aktive Stichtagsgeneration gebunden. Sperrfolge: Mitarbeiter-Stichtag, Accounting-Lock, erneute Prüfung, DB-Transaktion. Historische Nachweise bleiben geschützt lesbar. Details stehen in [Abrechnungsdokumente](ACCOUNTING_DOCUMENTS.md) und [Bedienung](docs/LOHNVORBEREITUNG_BEDIENUNG.md).
+
 - Erweiterte Abrechnungsdokumente enthalten datierte Urlaubskonten, Krankheit und zugeordnete Kernarbeitszeiten. Neue Abschlüsse speichern `document_summary_json`; historische Abschlüsse werden nicht live ergänzt. Persönliche Jahreskonten bleiben aus Projektdateien ausgeschlossen. Details in [Abrechnungsdokumente](ACCOUNTING_DOCUMENTS.md).
 
 - Optionale Arbeitszeitfenster: `WORK_TIME_WINDOWS_ENABLED=false` plus zeitlich gueltige Mitarbeiterzuordnung; Anrechnung bleibt separate Vorschau. Anwesenheit und Endvorschlaege sind keine echten Stempelungen. Details stehen in `WORK_TIME_WINDOWS.md`.

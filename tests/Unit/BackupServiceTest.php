@@ -6,6 +6,7 @@ namespace Tests\Unit;
 
 use App\Domain\Backup\BackupDatabaseSource;
 use App\Domain\Backup\BackupService;
+use App\Domain\Backup\PayrollBackupAccessDenied;
 use App\Http\Controllers\BackupController;
 use App\Http\Request;
 use App\Infrastructure\Database\DatabaseConnection;
@@ -226,6 +227,35 @@ final class BackupServiceTest extends TestCase
             $service->validateImport(['tmp_name' => $zipPath]);
         } finally {
             @unlink($zipPath);
+        }
+    }
+
+    public function testPayrollBackupAccessAndHistoricalArchiveLayout(): void
+    {
+        $directory = $this->temporaryDirectory('payroll-backup-');
+        $service = $this->backupServiceExpectingTables(['payroll_revisions', 'users'], $directory);
+        $previousManifest = $this->validManifest([
+            'schema_version' => '20261203140000_add_employment_start_date',
+            'database' => ['tables' => $this->manifestTables(['users'])],
+        ]);
+        $previous = $this->zipWithManifest($previousManifest, $this->databaseFilesForTables(['users']), false);
+
+        try {
+            self::assertTrue($service->validateImport(['tmp_name' => $previous])['ok']);
+            $controller = new BackupController($service);
+            self::assertSame(403, $controller->export(new Request('GET', '/', [], [], [], [], []))->status());
+            try {
+                $service->export();
+                self::fail('Payroll requires explicit backup access.');
+            } catch (PayrollBackupAccessDenied) {
+                self::assertSame('warning', $service->export(includePayrollData: true)['headers']['X-TimeApp-Backup-Security']);
+            }
+        } finally {
+            unlink($previous);
+            if (is_dir($directory . '/backups')) {
+                rmdir($directory . '/backups');
+            }
+            rmdir($directory);
         }
     }
 

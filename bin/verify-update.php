@@ -65,6 +65,7 @@ $requiredTables = [
     'employee_account_cutovers',
     'time_account_entries',
     'vacation_account_entries',
+    'payroll_revisions',
 ];
 
 foreach ($requiredTables as $table) {
