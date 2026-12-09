@@ -78,19 +78,20 @@ final class PayrollWorkflowService
 
     public function preview(int $userId, string $month, array $command, int $actor, string $secret): array
     {
-        $this->assertContext($userId, $month, $actor, $secret);
-        $plan = $this->plan($userId, $month, $this->command($command), $this->now());
+        $command = $this->command($command);
+        $this->assertContext($userId, $month, $actor, $secret, $command['intent']);
+        $plan = $this->plan($userId, $month, $command, $this->now());
 
         return $plan + ['preview_token' => $plan['errors'] === [] ? $this->token($plan, $actor, $secret) : ''];
     }
 
-    public function commit(int $userId, string $month, array $command, int $actor, string $secret, string $token): array
+    public function commit(int $userId, string $month, array $command, int $actor, string $secret, string $token, ?callable $authorize = null): array
     {
-        $this->assertContext($userId, $month, $actor, $secret);
         $command = $this->command($command);
+        $this->assertContext($userId, $month, $actor, $secret, $command['intent']);
         $requestHash = $this->hash([$userId, $month, $command]);
 
-        return $this->cutovers->withAccountWriteLocks($userId, function () use ($userId, $month, $command, $actor, $secret, $token, $requestHash): array {
+        return $this->cutovers->withAccountWriteLocks($userId, function () use ($userId, $month, $command, $actor, $secret, $token, $requestHash, $authorize): array {
             $old = $this->connection->fetchOne(
                 'SELECT id, request_hash FROM payroll_revisions WHERE actor_user_id = :actor AND request_id = :request',
                 ['actor' => $actor, 'request' => $command['request_id']],
@@ -100,7 +101,10 @@ final class PayrollWorkflowService
                     throw new InvalidArgumentException('Diese Anfragekennung gehört zu einer anderen Änderung. Bitte erneut prüfen.');
                 }
 
-                return $this->revision((int) $old['id'], $userId, $month) ?? throw new RuntimeException('Die gespeicherte Lohnrevision ist nicht verfügbar.');
+                return $this->connection->transaction(function () use ($authorize, $old, $userId, $month): array {
+                    $this->assertWriteAuthority($authorize);
+                    return $this->revision((int) $old['id'], $userId, $month) ?? throw new RuntimeException('Die gespeicherte Lohnrevision ist nicht verfügbar.');
+                });
             }
 
             $now = $this->now();
@@ -108,7 +112,7 @@ final class PayrollWorkflowService
             if ($plan['errors'] !== []) {
                 throw new InvalidArgumentException(implode(' ', $plan['errors']));
             }
-            if ($token === '' || !hash_equals($this->token($plan, $actor, $secret), $token)) {
+            if ($command['intent'] !== 'draft' && ($token === '' || !hash_equals($this->token($plan, $actor, $secret), $token))) {
                 throw new InvalidArgumentException('Die Vorschau ist nicht mehr aktuell. Bitte berechnen und prüfen Sie die Werte erneut.');
             }
             if ($command['intent'] === 'prepare' && $this->financial($plan['decision']) && !$command['eligibility_confirmed']) {
@@ -119,8 +123,18 @@ final class PayrollWorkflowService
                 throw new InvalidArgumentException('Bitte bestätigen Sie diesen Schritt ausdrücklich.');
             }
 
-            return $this->connection->transaction(fn (): array => $this->persist($plan, $actor, $requestHash, $now));
+            return $this->connection->transaction(function () use ($authorize, $plan, $actor, $requestHash, $now): array {
+                $this->assertWriteAuthority($authorize);
+                return $this->persist($plan, $actor, $requestHash, $now);
+            });
         });
+    }
+
+    private function assertWriteAuthority(?callable $authorize): void
+    {
+        if ($authorize !== null && !$authorize()) {
+            throw new PayrollAccessDenied();
+        }
     }
 
     private function plan(int $userId, string $month, array $command, DateTimeImmutable $now): array
@@ -299,7 +313,7 @@ final class PayrollWorkflowService
     {
         $errors = [];
         foreach ($basis['blockers'] ?? [] as $blocker) {
-            if ($decision === 'carry' && ($blocker['code'] ?? '') === 'period_closed') {
+            if ($decision === 'carry' && in_array($blocker['code'] ?? '', ['period_closed', 'work_time_rejected'], true)) {
                 continue;
             }
             $errors[] = (string) $blocker['message'];
@@ -553,13 +567,17 @@ final class PayrollWorkflowService
         return trim($value);
     }
 
-    private function assertContext(int $userId, string $month, int $actor, string $secret): void
+    private function assertContext(int $userId, string $month, int $actor, string $secret, string $intent): void
     {
         if ($userId <= 0 || $actor <= 0 || $secret === '' || preg_match('/\A(20[0-9]{2}|2100)-(0[1-9]|1[0-2])\z/D', $month) !== 1
             || !$this->connection->tableExists('payroll_revisions')) {
             throw new InvalidArgumentException('Die Lohnvorbereitung ist für diesen Mitarbeiter und Monat nicht verfügbar.');
         }
-        if (!$this->connection->fetchColumn('SELECT 1 FROM users WHERE id = :id AND COALESCE(is_deleted, 0) = 0', ['id' => $userId])) {
+        $allowArchived = in_array($intent, ['correct', 'finalize', 'discard'], true);
+        if (!$this->connection->fetchColumn(
+            'SELECT 1 FROM users WHERE id = :id AND (:allow_archived = 1 OR COALESCE(is_deleted, 0) = 0)',
+            ['id' => $userId, 'allow_archived' => $allowArchived ? 1 : 0],
+        )) {
             throw new InvalidArgumentException('Der Mitarbeiter kann nur noch in vorhandenen Nachweisen eingesehen werden.');
         }
     }

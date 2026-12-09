@@ -24,6 +24,9 @@ final class AdminView
         $title = htmlspecialchars($title, ENT_QUOTES, 'UTF-8');
         $themeBootstrap = $this->themeBootstrapScript();
         $navigation = $this->navigationHtml($context['navigation'] ?? $this->defaultNavigation());
+        $payrollReturn = isset($context['payroll_return'])
+            ? '<p class="notice info"><a href="' . htmlspecialchars($context['payroll_return'], ENT_QUOTES, 'UTF-8') . '">Zurück zur Lohnvorbereitung für diesen Mitarbeiter und Monat</a></p>'
+            : '';
 
         return <<<HTML
 <!DOCTYPE html>
@@ -54,6 +57,7 @@ final class AdminView
                     <button type="button" class="theme-option" data-theme-option="system">System</button>
                 </div>
             </header>
+            {$payrollReturn}
             {$content}
         </main>
     </div>

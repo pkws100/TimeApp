@@ -26,7 +26,8 @@ final class AdminAccountingController
         private UserService $userService,
         private AuthService $authService,
         private CsrfService $csrfService,
-        private bool $wawiApprovedTimesEnabled = false
+        private bool $wawiApprovedTimesEnabled = false,
+        private bool $payrollEnabled = false,
     ) {
     }
 
@@ -46,7 +47,8 @@ final class AdminAccountingController
             $this->userService->list('all'),
             $closureStatus,
             $this->notice($request),
-            $this->csrfService->token()
+            $this->csrfService->token(),
+            $request->query('period'),
         );
 
         return Response::html($this->view->render('Abrechnung', $content));
@@ -97,7 +99,7 @@ final class AdminAccountingController
         }
     }
 
-    private function renderPage(array $selection, array $preview, array $validation, array $closures, array $projects, array $users, string $closureStatus, string $notice, string $csrfToken): string
+    private function renderPage(array $selection, array $preview, array $validation, array $closures, array $projects, array $users, string $closureStatus, string $notice, string $csrfToken, mixed $requestedPeriod): string
     {
         $query = http_build_query(array_filter([
             'type' => $selection['type'],
@@ -111,6 +113,15 @@ final class AdminAccountingController
         $closure = (array) ($preview['closure'] ?? []);
         $items = (array) ($preview['items'] ?? []);
         $errors = '';
+        $payrollLink = '';
+        if ($this->payrollEnabled && $this->authService->hasPermission('payroll.view')
+            && $this->authService->hasPermission('time_accounts.view')) {
+            $payrollQuery = http_build_query(array_filter([
+                'month' => $selection['type'] === 'month' && is_string($requestedPeriod) && $requestedPeriod !== '' ? $selection['period'] : null,
+                'user_id' => $selection['user_id'],
+            ]));
+            $payrollLink = '<a class="button button-secondary" href="' . $this->e('/admin/accounting/payroll' . ($payrollQuery === '' ? '' : '?' . $payrollQuery)) . '">Lohnvorbereitung</a>';
+        }
 
         foreach ((array) ($validation['errors'] ?? []) as $error) {
             $errors .= '<li>' . $this->e((string) $error) . '</li>';
@@ -133,6 +144,7 @@ final class AdminAccountingController
         <p>Vorlaeufige Stundenzettel exportieren, Monats- oder Projektabschluesse festschreiben und Snapshot-Dokumente abrufen.</p>
     </div>
     <div class="toolbar-actions">
+        {$payrollLink}
         <a class="button" href="{$this->e($exportBase . (str_contains($exportBase, '?') ? '&' : '?') . 'format=pdf')}">Vorlaeufiges PDF</a>
         <a class="button" href="{$this->e($exportBase . (str_contains($exportBase, '?') ? '&' : '?') . 'format=xlsx')}">Vorlaeufiges Excel</a>
         <a class="button" href="{$this->e($exportBase . (str_contains($exportBase, '?') ? '&' : '?') . 'format=zip')}">Vorlaeufiges ZIP</a>

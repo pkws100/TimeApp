@@ -5,13 +5,15 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Domain\Backup\BackupService;
+use App\Domain\Auth\AuthService;
+use App\Domain\Backup\PayrollBackupAccessDenied;
 use App\Http\Request;
 use App\Http\Response;
 use RuntimeException;
 
 final class BackupController
 {
-    public function __construct(private BackupService $backupService)
+    public function __construct(private BackupService $backupService, private ?AuthService $auth = null)
     {
     }
 
@@ -23,9 +25,14 @@ final class BackupController
         }
 
         try {
-            $export = $this->backupService->export($requireComplete === '1');
+            $payrollAccess = $this->auth !== null && $this->auth->hasPermission('payroll.view')
+                && $this->auth->hasPermission('time_accounts.view')
+                && $this->auth->hasPermission('reports.accounting.export');
+            $export = $this->backupService->export($requireComplete === '1', $payrollAccess);
 
             return new Response((string) $export['content'], 200, $export['headers']);
+        } catch (PayrollBackupAccessDenied $exception) {
+            return Response::json(['ok' => false, 'error' => $exception->getMessage()], 403, ['Cache-Control' => 'no-store']);
         } catch (RuntimeException $exception) {
             return Response::json(['ok' => false, 'error' => $exception->getMessage()], 503);
         }

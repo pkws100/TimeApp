@@ -74,7 +74,7 @@ final class PayrollBasisService
         $analysis = $this->analyzeBookings($employee, $bookings, $days, $today, $blockers);
         $journalEntries = $activeInPeriod ? $this->journalEntries($journal, $employeeId, $calculationStart, $asOf, $cutoverId) : [];
         if ($hasPeriodData) {
-            $this->flagAmbiguousJournal($employeeId, $calculationStart, $asOf, $journalEntries, $blockers);
+            $this->flagAmbiguousJournal($employeeId, $activeInPeriod ? $cutoverDate : $calculationStart, $asOf, $journalEntries, $blockers);
         }
 
         $pauseDays = [];
@@ -356,6 +356,8 @@ final class PayrollBasisService
         foreach ($workTime['rows'] as $row) {
             if (!empty($row['policy']) && empty($row['booking_overlap']) && !empty($row['calculation']['unresolved'])) {
                 $blockers[] = $this->blocker('work_time_unresolved', 'Die Kernarbeitszeit oder ihre Freigabe ist noch zu klären.', $row['work_date'], (int) $row['timesheet_id']);
+            } elseif ((int) ($row['calculation']['outside_rejected_minutes'] ?? 0) > 0) {
+                $blockers[] = $this->blocker('work_time_rejected', 'Abgelehnte Außenzeit ist im Zeitkonto enthalten. Die Grundlage für einen Ausgleich muss geprüft werden.', $row['work_date'], (int) $row['timesheet_id']);
             }
         }
 

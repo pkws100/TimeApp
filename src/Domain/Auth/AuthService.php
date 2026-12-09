@@ -119,8 +119,33 @@ final class AuthService
             return null;
         }
 
-        // A locking read sees grants committed while the domain command waited for its subject.
-        $grants = $this->connection->fetchAll(
+        $grants = $this->lockActiveGrants($actorId);
+        if (!in_array($permission, array_column($grants, 'code'), true)) {
+            return null;
+        }
+
+        return ['actor_id' => $actorId, 'system_administrator' => in_array(1, array_map('intval', array_column($grants, 'system_administrator')), true)];
+    }
+
+    public function lockPayrollAuthority(int $actorId, array $permissions): bool
+    {
+        if (self::sessionUserId($this->connection) !== $actorId || !$this->connection->pdo()?->inTransaction()) {
+            return false;
+        }
+        $codes = array_column($this->lockActiveGrants($actorId), 'code');
+        foreach ($permissions as $permission) {
+            if (!in_array($permission, $codes, true)
+                && (self::isPayrollPermission($permission) || !in_array('*', $codes, true))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private function lockActiveGrants(int $actorId): array
+    {
+        // A locking read sees grants committed while the command waited for its subject.
+        return $this->connection->fetchAll(
             'SELECT (r.slug = "administrator" AND r.is_system_role = 1) AS system_administrator, p.code
              FROM users u
              JOIN user_roles ur ON ur.user_id = u.id
@@ -131,11 +156,6 @@ final class AuthService
              LOCK IN SHARE MODE',
             ['id' => $actorId]
         );
-        if (!in_array($permission, array_column($grants, 'code'), true)) {
-            return null;
-        }
-
-        return ['actor_id' => $actorId, 'system_administrator' => in_array(1, array_map('intval', array_column($grants, 'system_administrator')), true)];
     }
 
     public function canChangeDatabaseConnection(): bool

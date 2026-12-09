@@ -57,7 +57,8 @@ final class AdminManagementController
         private ?ProjectDispatchService $projectDispatchService = null,
         private ?ProjectAccessService $projectAccessService = null,
         private ?ProjectWorkReportService $projectWorkReportService = null,
-        private ?WorkTimeUserSummaryService $workTimeUserSummaryService = null
+        private ?WorkTimeUserSummaryService $workTimeUserSummaryService = null,
+        private bool $payrollEnabled = false,
     ) {
     }
 
@@ -689,10 +690,17 @@ final class AdminManagementController
         $eventTypes = $canManagePersonnel ? ($this->personnelEventService?->eventTypes('active') ?? []) : [];
         $terminalTags = $this->terminalTagsForUser((int) $user['id']);
         $freeTerminalTags = $this->freeTerminalTags();
+        $payrollLink = '';
+        if ($this->payrollEnabled && $this->authService->hasPermission('payroll.view')
+            && $this->authService->hasPermission('time_accounts.view')) {
+            $month = $request->query('month');
+            $monthQuery = is_string($month) && preg_match('/\A[0-9]{4}-(0[1-9]|1[0-2])\z/', $month) ? '?month=' . $month : '';
+            $payrollLink = '<p><a class="button button-secondary" href="/admin/accounting/payroll/users/' . (int) $user['id'] . $monthQuery . '">Lohnvorbereitung</a></p>';
+        }
 
         return Response::html($this->view->render(
             'User bearbeiten',
-            $this->renderUserForm('/admin/users/' . (int) $user['id'], 'User bearbeiten', $user, $roles, $labels, array_column($selectedLabels, 'id'))
+            $payrollLink . $this->renderUserForm('/admin/users/' . (int) $user['id'], 'User bearbeiten', $user, $roles, $labels, array_column($selectedLabels, 'id'))
             . $this->renderUserTerminalTagsSection($user, $terminalTags, $freeTerminalTags)
             . ($canViewPersonnel ? $this->renderUserPersonnelEventsSection($user, $events, $eventTypes, $canManagePersonnel) : '')
         ));

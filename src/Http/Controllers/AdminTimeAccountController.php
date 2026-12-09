@@ -28,7 +28,8 @@ final class AdminTimeAccountController
         private ?EmployeeAccountCutoverService $cutoverService = null,
         private ?AuthService $authService = null,
         private ?CsrfService $csrfService = null,
-        private ?CompanySettingsService $companySettingsService = null
+        private ?CompanySettingsService $companySettingsService = null,
+        private bool $payrollEnabled = false,
     ) {
     }
 
@@ -126,13 +127,24 @@ final class AdminTimeAccountController
 
         try {
             $user = $this->authService?->currentUser() ?? [];
+            $type = (string) $request->input('entry_type', 'manual_adjustment');
+            if ($this->payrollEnabled && $type === 'payout') {
+                if (!$this->canViewPayroll()) {
+                    return Response::html('Für Auszahlungen ist die zuständige Lohnstelle erforderlich.', 403);
+                }
+                $employeeId = (int) $request->input('user_id', 0);
+                $date = (string) $request->input('effective_date', '');
+                $month = preg_match('/\A([0-9]{4}-(?:0[1-9]|1[0-2]))-[0-9]{2}\z/', $date, $matches)
+                    ? '?month=' . $matches[1] : '';
+                return Response::redirect('/admin/accounting/payroll/users/' . $employeeId . $month);
+            }
             $this->cutoverService?->addManualTimeAdjustment(
                 (int) $request->input('user_id', 0),
                 (string) $request->input('effective_date', ''),
                 $this->parseSignedDuration($request->input('minutes', '0:00')),
                 (string) $request->input('reason', ''),
                 (int) ($user['id'] ?? 0),
-                (string) $request->input('entry_type', 'manual_adjustment')
+                $type
             );
 
             return Response::redirect('/admin/time-accounts?notice=time_adjusted&user_id=' . (int) $request->input('user_id', 0));
@@ -246,6 +258,18 @@ final class AdminTimeAccountController
             }
 
             return Response::json(['ok' => false, 'message' => $exception->getMessage()], 404);
+        }
+
+        if (!$this->canViewPayroll()) {
+            foreach ($entries['time_entries'] as &$entry) {
+                if (($entry['source_type'] ?? '') === 'payroll_revision') {
+                    $entry['description'] = 'Lohnausgleich';
+                    foreach (['source_id', 'created_by_user_id', 'approved_by_user_id', 'creator_first_name', 'creator_last_name', 'payroll_month'] as $privateKey) {
+                        unset($entry[$privateKey]);
+                    }
+                }
+            }
+            unset($entry);
         }
 
         if ((string) $request->query('view', '') === 'html') {
@@ -386,7 +410,12 @@ final class AdminTimeAccountController
             $value = $kind === 'time'
                 ? $this->timeLabel((int) ($entry['minutes'] ?? 0))
                 : $this->number($entry['days'] ?? 0) . ' Tage';
-            $rows .= '<tr><td>' . $this->e((string) ($entry['effective_date'] ?? '')) . '</td><td>' . $this->e((string) ($entry['entry_type'] ?? '')) . '</td><td>' . $this->e($value) . '</td><td>' . $this->e((string) ($entry['description'] ?? '')) . '</td><td>' . $this->journalAction($kind, $entry, $csrfToken, $canManage) . '</td></tr>';
+            $actor = trim((string) ($entry['creator_first_name'] ?? '') . ' ' . (string) ($entry['creator_last_name'] ?? ''));
+            $description = $this->e((string) ($entry['description'] ?? ''));
+            if ($actor !== '') {
+                $description .= '<br><span class="muted">Erfasst durch ' . $this->e($actor) . '</span>';
+            }
+            $rows .= '<tr><td>' . $this->e((string) ($entry['effective_date'] ?? '')) . '</td><td>' . $this->e((string) ($entry['entry_label'] ?? $entry['entry_type'] ?? '')) . '</td><td>' . $this->e($value) . '</td><td>' . $description . '</td><td>' . $this->journalAction($kind, $entry, $csrfToken, $canManage) . '</td></tr>';
         }
 
         return $rows;
@@ -429,6 +458,10 @@ final class AdminTimeAccountController
         $exportButtons = '<a class="button" href="' . $this->e($exportBase . $separator . 'format=csv') . '">CSV</a>'
             . '<a class="button" href="' . $this->e($exportBase . $separator . 'format=xlsx') . '">Excel</a>'
             . '<a class="button" href="' . $this->e($exportBase . $separator . 'format=pdf') . '">PDF</a>';
+        if ($this->payrollEnabled && $this->canViewPayroll()) {
+            $url = '/admin/accounting/payroll?' . http_build_query(['month' => sprintf('%04d-%02d', $year, $month), 'user_id' => (int) ($filters['user_id'] ?? 0)]);
+            $exportButtons .= '<a class="button button-secondary" href="' . $this->e($url) . '">Lohnvorbereitung</a>';
+        }
         $cutoverForm = $canManage ? $this->cutoverForm($users, $csrf, $cutoverPreview, (int) ($filters['user_id'] ?? 0)) : '';
         $adjustmentForms = $canManage ? $this->adjustmentForms($users, $csrf) : '';
         $missingAccounts = (int) ($overview['readiness']['missing_count'] ?? 0);
@@ -565,6 +598,14 @@ HTML;
 
         if ($userId > 0) {
             $actions .= '<a class="button button-secondary" href="/admin/time-accounts/users/' . $userId . '/cutovers">Stichtagshistorie</a>';
+            if ($this->payrollEnabled && $this->canViewPayroll()) {
+                $period = sprintf('%04d-%02d', $year, (int) ($row['month'] ?? date('m')));
+                $url = '/admin/accounting/payroll/users/' . $userId . '?month=' . $period;
+                $actions .= '<a class="button button-secondary" href="' . $url . '">Lohnvorbereitung</a>';
+                if ($canManage && $this->authService?->hasPermission('payroll.correct')) {
+                    $actions .= '<a class="button button-secondary" href="' . $url . '#zeitkonto-korrigieren">Zeitkonto korrigieren</a>';
+                }
+            }
         }
 
         if ($cutoverId > 0 && $userId > 0) {
@@ -603,7 +644,16 @@ HTML;
         $value = $kind === 'time'
             ? $this->timeLabel((int) ($entry['minutes'] ?? 0))
             : $this->number($entry['days'] ?? 0) . ' Tage';
-        $text = $this->e((string) ($entry['effective_date'] ?? '') . ' ' . (string) ($entry['entry_type'] ?? '') . ' ' . $value);
+        $text = $this->e((string) ($entry['effective_date'] ?? '') . ' ' . (string) ($entry['entry_label'] ?? $entry['entry_type'] ?? '') . ' ' . $value);
+        if ($kind === 'time' && $sourceType === 'payroll_revision') {
+            $url = '/admin/accounting/payroll/users/' . (int) $entry['user_id'] . '?'
+                . http_build_query([
+                    'month' => $entry['payroll_month'] ?? substr((string) $entry['effective_date'], 0, 7),
+                    'revision_id' => (int) $entry['source_id'],
+                ]);
+            $link = $this->canViewPayroll() ? ' <a href="' . $this->e($url) . '">Lohnnachweis ansehen</a>' : '';
+            return '<p class="muted">' . $text . $link . '</p>';
+        }
 
         if (!$canManage || $id <= 0 || $sourceType === 'employee_account_cutover' || (int) ($entry['is_open'] ?? 0) !== 1) {
             return '<p class="muted">' . $text . '</p>';
@@ -701,6 +751,7 @@ HTML;
         $userOptions = $this->userOptions($users, 0);
         $today = $this->e(date('Y-m-d'));
         $year = $this->e(date('Y'));
+        $legacyPayoutOption = $this->payrollEnabled ? '' : '<option value="payout">Auszahlung/Abgang</option>';
 
         return <<<HTML
 <section class="card stack">
@@ -710,7 +761,7 @@ HTML;
             <input type="hidden" name="csrf_token" value="{$csrfToken}">
             <label><span>Mitarbeiter</span><select name="user_id" required>{$userOptions}</select></label>
             <label><span>Wirksamkeitsdatum</span><input type="date" name="effective_date" value="{$today}" required></label>
-            <label><span>Art</span><select name="entry_type"><option value="manual_adjustment">Korrektur</option><option value="payout">Auszahlung/Abgang</option><option value="time_off_compensation">Freizeitausgleich</option></select></label>
+            <label><span>Art</span><select name="entry_type"><option value="manual_adjustment">Korrektur</option>{$legacyPayoutOption}<option value="time_off_compensation">Freizeitausgleich</option></select></label>
             <label><span>Wert</span><input name="minutes" placeholder="+01:30 oder -00:45" required></label>
             <label class="full-span"><span>Begruendung</span><textarea name="reason" rows="3" required></textarea></label>
             <button class="button" type="submit">Zeitkonto buchen</button>
@@ -728,6 +779,12 @@ HTML;
     </div>
 </section>
 HTML;
+    }
+
+    private function canViewPayroll(): bool
+    {
+        return $this->authService !== null && $this->authService->hasPermission('payroll.view')
+            && $this->authService->hasPermission('time_accounts.view');
     }
 
     private function userOptions(array $users, int $selected): string

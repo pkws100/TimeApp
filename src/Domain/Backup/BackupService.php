@@ -34,6 +34,8 @@ final class BackupService
     private const WAWI_WORK_EVIDENCE_SCHEMA = '20261130120000_wawi_approved_work_evidence';
     private const PENDING_PUNCHES_SCHEMA = '20261201120000_pending_work_punches';
     private const PENDING_PUNCHES_TABLE = 'pending_work_punches';
+    private const PAYROLL_SCHEMA = '20261209100000_create_payroll_revisions';
+    private const PRE_PAYROLL_SCHEMAS = [self::PENDING_PUNCHES_SCHEMA, '20261203123000_automatic_pause_model', '20261203140000_add_employment_start_date'];
     private const PHASE_TWO_PRIVATE_TABLES = ['employee_personnel_scope_events', 'personnel_command_receipts'];
     private const PERSONNEL_EVIDENCE_REVIEWS_TABLE = 'employee_document_evidence_reviews';
     private const REDACTED_SECRET = '[redacted:backup-secret]';
@@ -72,6 +74,11 @@ final class BackupService
             'public_key' => 'retain-sensitive',
             'auth_token' => 'retain-sensitive',
         ],
+        'payroll_revisions' => [
+            'reason' => 'retain-sensitive',
+            'external_reference' => 'retain-sensitive',
+            'snapshot_json' => 'retain-sensitive',
+        ],
     ];
     private BackupDatabaseSource $databaseSource;
     private string $backupRoot;
@@ -89,7 +96,7 @@ final class BackupService
         $this->runtimeOverridePath = $runtimeOverridePath ?? storage_path('config/database.override.php');
     }
 
-    public function export(bool $requireComplete = false): array
+    public function export(bool $requireComplete = false, bool $includePayrollData = false): array
     {
         if (!class_exists(ZipArchive::class)) {
             throw new RuntimeException('Die ZIP-Erweiterung ist nicht verfuegbar.');
@@ -111,7 +118,9 @@ final class BackupService
 
         try {
             $this->ensureDirectory($databaseDir);
-            [$databaseFiles, $personnelData, $systemVersionedData] = $this->connection->transaction(fn (): array => $this->collectDatabase($databaseDir));
+            [$databaseFiles, $personnelData, $systemVersionedData] = $this->connection->transaction(
+                fn (): array => $this->collectDatabase($databaseDir, $includePayrollData)
+            );
             $hasRuntimeOverride = is_file($runtimeOverride);
             $manifest = $this->buildManifest($databaseFiles, [], $hasRuntimeOverride, $personnelData, $systemVersionedData);
             $status = $manifest['coverage']['status'];
@@ -147,7 +156,7 @@ final class BackupService
         ];
     }
 
-    private function collectDatabase(string $databaseDir): array
+    private function collectDatabase(string $databaseDir, bool $includePayrollData): array
     {
         $this->assertCurrentSchemaApplied($this->schemaVersion());
         $tables = $this->applicationTables();
@@ -169,6 +178,9 @@ final class BackupService
             }
 
             $rows = in_array($table, self::PERSONNEL_PRIVATE_TABLES, true) ? [] : $this->databaseSource->fetchRows($table);
+            if (strtolower($table) === 'payroll_revisions' && $rows !== [] && !$includePayrollData) {
+                throw new PayrollBackupAccessDenied('Für eine Sicherung mit Lohnnachweisen sind die Rechte der Lohnstelle erforderlich.');
+            }
             $sanitized = $this->sanitizeDatabaseRows($table, $rows);
             $json = json_encode($sanitized['rows'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
             if (file_put_contents($databaseDir . '/' . $table . '.json', $json) !== strlen($json)) {
@@ -204,6 +216,9 @@ final class BackupService
         }
         if (self::schemaAtLeast($schema, self::PENDING_PUNCHES_SCHEMA)) {
             $required[] = self::PENDING_PUNCHES_TABLE;
+        }
+        if (self::schemaAtLeast($schema, self::PAYROLL_SCHEMA)) {
+            $required[] = 'payroll_revisions';
         }
         if (array_diff($required, $tables) !== [] || !in_array('timesheets', $versionedTables, true)) {
             throw new RuntimeException('Das installierte Datenbankschema ist fuer das Systembackup nicht vollstaendig sichtbar.');
@@ -512,6 +527,8 @@ final class BackupService
         $hasDispatchSchema = self::schemaAtLeast($currentSchema, self::APPOINTMENT_DISPATCH_SCHEMA);
         $hasAutomaticCheckoutSchema = self::schemaAtLeast($currentSchema, self::AUTOMATIC_CHECKOUT_SCHEMA);
         $hasPendingPunchesSchema = self::schemaAtLeast($currentSchema, self::PENDING_PUNCHES_SCHEMA);
+        $hasPayrollSchema = self::schemaAtLeast($currentSchema, self::PAYROLL_SCHEMA);
+        $previousPayrollSchema = $hasPayrollSchema && in_array($schemaVersion, self::PRE_PAYROLL_SCHEMAS, true);
         // The presence view grants access to coverage only and adds no files to the archive.
         $previousArchiveLayout = $hasAppointmentSchema || $currentSchema === self::PERSONNEL_BACKUP_PRESENCE_SCHEMA
             ? self::PERSONNEL_EVIDENCE_REVIEWS_SCHEMA : $currentSchema;
@@ -536,7 +553,7 @@ final class BackupService
             && ($legacy ? $archivePosition === 0 : $archivePosition > 0);
         if ($schemaVersion !== $currentSchema && $schemaVersion !== $previousArchiveLayout
             && !$previousPresenceSchema && !$previousPersonnelSchema && !$previousAppointmentSchema && !$previousDispatchSchema
-            && !$previousProjectScopeSchema && !$previousAutomaticCheckoutSchema && !$previousPunchesSchema) {
+            && !$previousProjectScopeSchema && !$previousAutomaticCheckoutSchema && !$previousPunchesSchema && !$previousPayrollSchema) {
             throw new RuntimeException('Die Backup-Schema-Version passt nicht zum aktuellen System.');
         }
         $this->assertCurrentSchemaApplied($currentSchema);
@@ -568,6 +585,9 @@ final class BackupService
         if ($hasPendingPunchesSchema && !self::schemaAtLeast($schemaVersion, self::PENDING_PUNCHES_SCHEMA)) {
             $tablesAddedSinceArchive[] = self::PENDING_PUNCHES_TABLE;
         }
+        if ($hasPayrollSchema && !self::schemaAtLeast($schemaVersion, self::PAYROLL_SCHEMA)) {
+            $tablesAddedSinceArchive[] = 'payroll_revisions';
+        }
         if ($previousPersonnelSchema) {
             if ($archivePosition < 2 && $currentPosition >= 2) {
                 $tablesAddedSinceArchive = [...$tablesAddedSinceArchive, ...self::PHASE_TWO_PRIVATE_TABLES];
@@ -579,7 +599,7 @@ final class BackupService
         $this->assertExpectedTables(
             $databaseTables,
             !$legacy || $previousPersonnelSchema || $previousPresenceSchema || $previousAppointmentSchema || $previousDispatchSchema
-                || $previousProjectScopeSchema || $previousAutomaticCheckoutSchema || $previousPunchesSchema,
+                || $previousProjectScopeSchema || $previousAutomaticCheckoutSchema || $previousPunchesSchema || $previousPayrollSchema,
             $tablesAddedSinceArchive
         );
         $this->assertPersonnelArchiveEntries($archiveEntries, $databaseFiles);

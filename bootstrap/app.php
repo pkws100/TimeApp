@@ -26,6 +26,7 @@ use App\Domain\Exports\AccountingDocumentExportService;
 use App\Domain\Exports\AccountingEmployeeSummaryService;
 use App\Domain\Exports\AccountingExportService;
 use App\Domain\Exports\BookingExportService;
+use App\Domain\Exports\PayrollDocumentExportService;
 use App\Domain\Exports\ReportService;
 use App\Domain\Exports\TimeAccountExportService;
 use App\Domain\Files\DocumentStatusService;
@@ -64,6 +65,8 @@ use App\Domain\TimeAccounts\DailyTargetService;
 use App\Domain\TimeAccounts\EmployeeAccountCutoverService;
 use App\Domain\TimeAccounts\TimeAccountService;
 use App\Domain\TimeAccounts\VacationAccountYearService;
+use App\Domain\Payroll\PayrollBasisService;
+use App\Domain\Payroll\PayrollWorkflowService;
 use App\Domain\Timesheets\AdminBookingService;
 use App\Domain\Timesheets\AdminCalendarService;
 use App\Domain\Timesheets\AbsencePeriodService;
@@ -98,6 +101,8 @@ use App\Http\Controllers\AccountingExportController;
 use App\Http\Controllers\AdminApprovedTimeController;
 use App\Http\Controllers\ApprovedTimeFeedController;
 use App\Http\Controllers\AdminAccountingController;
+use App\Http\Controllers\AdminPayrollController;
+use App\Http\Controllers\AdminPayrollExportController;
 use App\Http\Controllers\AdminAbsencePeriodController;
 use App\Http\Controllers\AdminAppointmentController;
 use App\Http\Controllers\AdminAuthController;
@@ -362,6 +367,9 @@ $timesheetService->setPauseService($timesheetPauses);
 $mobileAppService = new MobileAppService($connection, $projectService, $companySettingsService, $workdayStateCalculator, $fileService, $timesheetGeoLocationService, $calendarPolicyService, $timesheetSignatureService, $personnelEventService, $personnelLabelService, $nfcTagService, $userWorkdayPolicy, $timesheetPauses);
 $appTimesheetSyncService = new AppTimesheetSyncService($connection, $timesheetCalculator, $companySettingsService, $workdayStateCalculator, $timesheetSignatureService, $timesheetDayConflictService);
 $workTimePolicies = new WorkTimePolicyService($connection, (bool) $config->get('app.work_time_windows_enabled', false));
+$payrollEnabled = (bool) $config->get('app.payroll_preparation_enabled', false);
+$payrollBasis = new PayrollBasisService($connection, $workTimePolicies->enabled());
+$payrollWorkflow = new PayrollWorkflowService($connection, $payrollBasis, $employeeAccountCutoverService, $accountJournalService, $timesheetWriteGuard);
 $workTimePreview = new WorkTimePreviewService($connection, $workTimePolicies);
 $workTimePreview->setPauseService($timesheetPauses);
 $workTimePolicies->setAssignmentImpactSources($workTimePreview, $timesheetPauses);
@@ -413,7 +421,20 @@ $adminContextService = new AdminContextService(
 $adminView = new AdminView(
     (string) $config->get('app.name'),
     (string) $config->get('app.url'),
-    static fn (): array => $adminContextService->context()
+    static function () use ($adminContextService, $request, $authService): array {
+        $context = $adminContextService->context();
+        $return = $_SESSION['payroll_return'] ?? null;
+        if (is_array($return) && ($return['target'] ?? '') === $request->path()
+            && in_array($request->path(), ['/admin/bookings', '/admin/work-time', '/admin/vacation-requests', '/admin/time-accounts', '/admin/accounting'], true)
+            && is_string($return['url'] ?? null)
+            && preg_match('~\A/admin/accounting/payroll/users/[1-9][0-9]*\?month=[0-9]{4}-(0[1-9]|1[0-2])\z~', $return['url'])
+            && (int) ($return['actor_id'] ?? 0) === (int) ($authService->currentUser()['id'] ?? -1)
+            && $authService->hasPermission('payroll.view') && $authService->hasPermission('time_accounts.view')) {
+            $context['payroll_return'] = $return['url'];
+        }
+
+        return $context;
+    }
 );
 $appView = new AppView($appDisplayName);
 
@@ -465,7 +486,8 @@ $adminManagementController = new AdminManagementController(
     $projectDispatchService,
     $projectAccessService,
     $projectWorkReportService,
-    $workTimeUserSummary
+    $workTimeUserSummary,
+    $payrollEnabled,
 );
 $adminBookingController = new AdminBookingController(
     $adminView,
@@ -481,7 +503,7 @@ $adminBookingController = new AdminBookingController(
     $timesheetSignatureService,
     new PendingWorkPunchService($connection)
 );
-$adminTimeAccountController = new AdminTimeAccountController($adminView, $timeAccountService, $timeAccountExportService, $userService, $employeeAccountCutoverService, $authService, $csrfService, $companySettingsService);
+$adminTimeAccountController = new AdminTimeAccountController($adminView, $timeAccountService, $timeAccountExportService, $userService, $employeeAccountCutoverService, $authService, $csrfService, $companySettingsService, $payrollEnabled);
 $adminVacationRequestController = new AdminVacationRequestController($adminView, $vacationRequestService, $timeAccountService, $userService, $authService, $csrfService, $absencePeriodService);
 $adminAbsencePeriodController = new AdminAbsencePeriodController($absencePeriodService, $authService, $csrfService);
 $adminAppointmentController = new AdminAppointmentController(
@@ -509,8 +531,11 @@ $adminAccountingController = new AdminAccountingController(
     $userService,
     $authService,
     $csrfService,
-    $approvedTimeExportService !== null
+    $approvedTimeExportService !== null,
+    $payrollEnabled,
 );
+$adminPayrollController = new AdminPayrollController($adminView, $payrollBasis, $payrollWorkflow, $authService, $csrfService, $payrollEnabled);
+$adminPayrollExportController = new AdminPayrollExportController($payrollWorkflow, $payrollBasis, new PayrollDocumentExportService($config->get('exports', [])), $authService, $payrollEnabled);
 $companySettingsController = new CompanySettingsController($adminView, $companySettingsService, $smtpTestService, $csrfService, $config->get('maps', []));
 $terminalAdminController = new TerminalAdminController($adminView, $terminalService, $nfcTagService, $userService, $projectService, $authService, $csrfService);
 $calendarSettingsController = new CalendarSettingsController($adminView, $calendarPolicyService, $authService, $csrfService);
@@ -519,7 +544,7 @@ $adminPushController = new AdminPushController($adminView, $pushSettingsService,
 $personnelController = new PersonnelController($adminView, $personnelLabelService, $personnelEventService, $userService, $authService, $csrfService);
 $attendanceController = new AttendanceController($attendanceService, $attendanceReportService, $adminView);
 $accountingExportController = new AccountingExportController($accountingExportService);
-$backupController = new BackupController($backupService);
+$backupController = new BackupController($backupService, $authService);
 $projectController = new ProjectController($projectService, $authService, $projectAccessService);
 $fileController = new FileController($fileService, $authService, $projectAccessService);
 
@@ -623,6 +648,12 @@ $router->post('/admin/absence-periods/{id}/preview', $admin([$adminAbsencePeriod
 $router->put('/admin/absence-periods/{id}', $admin([$adminAbsencePeriodController, 'update'], null));
 $router->delete('/admin/absence-periods/{id}/archive', $admin([$adminAbsencePeriodController, 'archive'], null));
 $router->get('/admin/accounting', $admin([$adminAccountingController, 'index'], 'reports.accounting.export'));
+$router->get('/admin/accounting/payroll', $admin([$adminPayrollController, 'index'], 'payroll.view'));
+$router->get('/admin/accounting/payroll/users/{id}', $admin([$adminPayrollController, 'show'], 'payroll.view'));
+$router->get('/admin/accounting/payroll/users/{id}/resolve', $admin([$adminPayrollController, 'resolve'], 'payroll.view'));
+$router->post('/admin/accounting/payroll/users/{id}/preview', $admin([$adminPayrollController, 'preview'], 'payroll.view'));
+$router->post('/admin/accounting/payroll/users/{id}/transition', $admin([$adminPayrollController, 'transition'], 'payroll.view'));
+$router->get('/admin/accounting/payroll/users/{id}/export', $admin([$adminPayrollExportController, 'download'], 'payroll.view'));
 $router->get('/admin/accounting/export', $admin([$adminAccountingController, 'export'], 'reports.accounting.export'));
 $router->post('/admin/accounting/closures', $admin([$adminAccountingController, 'createClosure'], 'accounting.finalize'));
 $router->get('/admin/accounting/closures/{id}/download', $admin([$adminAccountingController, 'download'], 'reports.accounting.export'));
