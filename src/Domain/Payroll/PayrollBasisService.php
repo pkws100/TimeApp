@@ -80,7 +80,11 @@ final class PayrollBasisService
         $pauseDays = [];
         $workTime = [];
         if ($bookings !== []) {
-            [$pauseDays, $workTime] = $this->workEvidence($employeeId, $calculationStart, $asOf, $blockers);
+            [$pauseDays, $workTime] = $this->workEvidence(
+                $employeeId, $calculationStart, $asOf, $blockers,
+                new TimesheetPauseService($this->connection, new PausePolicyService($this->connection)),
+                new WorkTimePolicyService($this->connection, $this->workTimeEnabled),
+            );
         }
         $priorBalance = null;
         $priorIssue = null;
@@ -171,6 +175,60 @@ final class PayrollBasisService
             'work_time' => $workTime,
             'closures' => $closures,
         ];
+    }
+
+    /** Check the working-time evidence behind the carry only for an otherwise eligible financial position. */
+    public function priorWorkEvidenceBlocker(array $basis): ?array
+    {
+        $cutover = $basis['cutover_date'];
+        $calculationStart = $basis['calculation_start'];
+        if ($cutover === null || $cutover >= $calculationStart) {
+            return null;
+        }
+
+        $employeeId = $basis['user_id'];
+        $end = (new DateTimeImmutable($calculationStart))->modify('-1 day')->format('Y-m-d');
+        $pauses = new TimesheetPauseService($this->connection, new PausePolicyService($this->connection));
+        $policies = new WorkTimePolicyService($this->connection, $this->workTimeEnabled);
+        $ranges = [];
+        $firstModelDay = $pauses->firstModelDayBefore($employeeId, $calculationStart, $cutover);
+        if ($firstModelDay !== null) {
+            // A day with a pause snapshot can be linked to the preceding work day.
+            $firstLinkedDay = (new DateTimeImmutable($firstModelDay))->modify('-1 day')->format('Y-m-d');
+            $ranges[] = [max($cutover, $firstLinkedDay), $end];
+        }
+        if ($policies->enabled()) {
+            foreach ($policies->listAssignments($employeeId) as $assignment) {
+                $from = max($cutover, $assignment['effective_from']);
+                $to = min($end, $assignment['effective_to'] ?? $end);
+                if ($from <= $to) {
+                    $ranges[] = [$from, $to];
+                }
+            }
+        }
+
+        usort($ranges, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
+        $nextUnchecked = $cutover;
+        foreach ($ranges as [$from, $to]) {
+            for ($day = max($from, $nextUnchecked); $day <= $to; $day = $nextUnchecked) {
+                $monthEnd = (new DateTimeImmutable($day))->modify('last day of this month')->format('Y-m-d');
+                $chunkEnd = min($to, $monthEnd);
+                $blockers = [];
+                $this->workEvidence($employeeId, $day, $chunkEnd, $blockers, $pauses, $policies);
+                if ($blockers !== []) {
+                    usort($blockers, static fn (array $a, array $b): int => $a['date'] <=> $b['date']);
+                    $blocker = $blockers[0];
+                    $date = (new DateTimeImmutable($blocker['date']))->format('d.m.Y');
+                    $blocker['message'] = 'Bitte prüfen Sie den Arbeitszeitnachweis im Vortrag vom ' . $date . '. ' . $blocker['message'];
+                    $blocker['in_carry'] = true;
+
+                    return $blocker;
+                }
+                $nextUnchecked = (new DateTimeImmutable($chunkEnd))->modify('+1 day')->format('Y-m-d');
+            }
+        }
+
+        return null;
     }
 
     public function employees(string $month): array
@@ -339,9 +397,14 @@ final class PayrollBasisService
         };
     }
 
-    private function workEvidence(int $employeeId, string $start, string $end, array &$blockers): array
-    {
-        $pauses = new TimesheetPauseService($this->connection, new PausePolicyService($this->connection));
+    private function workEvidence(
+        int $employeeId,
+        string $start,
+        string $end,
+        array &$blockers,
+        TimesheetPauseService $pauses,
+        WorkTimePolicyService $policies,
+    ): array {
         $pauseDays = $pauses->assessmentsForPeriod($employeeId, $start, $end);
         foreach ($pauseDays as $date => $assessment) {
             if ($assessment['actual_work_minutes'] === null || $assessment['is_running']
@@ -350,7 +413,7 @@ final class PayrollBasisService
             }
         }
 
-        $preview = new WorkTimePreviewService($this->connection, new WorkTimePolicyService($this->connection, $this->workTimeEnabled));
+        $preview = new WorkTimePreviewService($this->connection, $policies);
         $preview->setPauseService($pauses);
         $workTime = $preview->forUserPeriod($employeeId, $start, $end);
         foreach ($workTime['rows'] as $row) {

@@ -45,12 +45,16 @@ final class AdminPayrollExportController
                 && !in_array($revision['state'], ['confirmed', 'finalized', 'corrected'], true))) {
                 return Response::html('Historischer Lohnnachweis nicht verfügbar.', 404);
             }
-            if ($format === 'csv' && $revision['state'] === 'prepared') {
+            if ($format === 'csv' && $revision['state'] === 'prepared' && PayrollDocumentExportService::hasPayrollPosition($revision)) {
                 $heads = $this->workflow->revisions($revision['user_id'], $month);
                 $current = $this->basis->month($revision['user_id'], $month);
                 if (!in_array($revision['id'], array_column($heads, 'id'), true)
                     || !hash_equals($revision['source_hash'], $current['source_hash'])) {
                     return Response::html('Die vorbereitete Position ist veraltet. Prüfen Sie die Werte und bereiten Sie dieselbe Position erneut vor.', 409);
+                }
+                $carryBlocker = $this->basis->priorWorkEvidenceBlocker($current);
+                if ($carryBlocker !== null) {
+                    return Response::html(htmlspecialchars($carryBlocker['message'], ENT_QUOTES, 'UTF-8'), 409);
                 }
             }
             $export = $this->exports->export($revision, $format);

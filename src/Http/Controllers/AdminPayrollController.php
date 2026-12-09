@@ -136,9 +136,13 @@ final class AdminPayrollController
             $basis = $this->basis->month($userId, $month);
             $kind = $this->text($request->query('kind'));
             $date = $this->text($request->query('date'));
+            $firstDate = $basis['period_start'];
+            if (in_array($kind, ['work_time', 'pause', 'journal'], true) && isset($basis['cutover_date'])) {
+                $firstDate = min($firstDate, $basis['cutover_date']);
+            }
             if ($date !== '' && (!preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date)
-                || $date < $basis['period_start'] || $date > $basis['period_end'])) {
-                throw new InvalidArgumentException('Das gewählte Datum gehört nicht zu diesem Monat.');
+                || $date < $firstDate || $date > $basis['period_end'])) {
+                throw new InvalidArgumentException('Das gewählte Datum liegt außerhalb der prüfbaren Zeitkontoperiode.');
             }
             if (!isset(self::RESOLVE_PERMISSIONS[$kind]) || !$this->hasEach(self::RESOLVE_PERMISSIONS[$kind])) {
                 return $this->problem('Für die Klärung wird die zuständige Stelle benötigt. Geben Sie ihr Mitarbeiter, Monat und betroffenen Tag weiter.', 403);
@@ -152,6 +156,7 @@ final class AdminPayrollController
                 }
             }
             $scope = ['user_id' => $userId];
+            $targetMonth = $date === '' ? $month : substr($date, 0, 7);
             [$path, $query, $anchor] = match ($kind) {
                 'bookings', 'absence' => [
                     '/admin/bookings',
@@ -159,11 +164,11 @@ final class AdminPayrollController
                         + ($knownBooking ? ['booking_id' => $bookingId, 'modal' => 'edit'] : []),
                     '',
                 ],
-                'work_time' => ['/admin/work-time', $scope + ['work_month' => $month], ''],
-                'pause' => ['/admin/work-time', $scope + ['pause_month' => $month], '#pausenlage'],
+                'work_time' => ['/admin/work-time', $scope + ['work_month' => $targetMonth], ''],
+                'pause' => ['/admin/work-time', $scope + ['pause_month' => $targetMonth], '#pausenlage'],
                 'cutover', 'journal' => [
                     '/admin/time-accounts',
-                    $scope + ['year' => (int) substr($month, 0, 4), 'month' => (int) substr($month, 5)],
+                    $scope + ['year' => (int) substr($targetMonth, 0, 4), 'month' => (int) substr($targetMonth, 5)],
                     $kind === 'cutover' ? '#time-account-cutover-form' : '',
                 ],
                 'closure' => ['/admin/accounting', $scope + ['type' => 'month', 'period' => $month], ''],
@@ -277,6 +282,11 @@ final class AdminPayrollController
                 return $this->problem('Der Lohnnachweis ist für diesen Mitarbeiter und Monat nicht verfügbar.', 404);
             }
             $basis = $this->enabled ? $this->basis->month($userId, $month) : ($revision['basis'] ?? $revisions[0]['basis'] ?? []);
+            foreach ($preview['basis']['blockers'] ?? [] as $blocker) {
+                if (!empty($blocker['in_carry'])) {
+                    $basis['blockers'][] = $blocker;
+                }
+            }
             $next = null;
             if ($this->enabled) {
                 $employees = array_column($this->basis->employees($month), 'user_id');

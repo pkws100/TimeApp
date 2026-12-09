@@ -203,13 +203,17 @@ final class TimesheetPauseService
             ?? $this->assessment([], $this->configuredPolicy($userId, $date));
     }
 
-    public function firstModelDayBefore(int $userId, string $date): ?string
+    public function firstModelDayBefore(int $userId, string $date, ?string $from = null): ?string
     {
+        $bindings = ['user_id' => $userId, 'date' => $date];
+        if ($from !== null) {
+            $bindings['from_date'] = $from;
+        }
         $first = $this->connection->tableExists('timesheet_pause_policy_snapshots')
             ? $this->connection->fetchColumn('SELECT MIN(t.work_date) FROM timesheets t
                 JOIN timesheet_pause_policy_snapshots p ON p.timesheet_id = t.id
-                WHERE t.user_id = :user_id AND t.work_date < :date AND t.entry_type = "work" AND t.is_deleted = 0',
-                ['user_id' => $userId, 'date' => $date]) : null;
+                WHERE t.user_id = :user_id AND t.work_date < :date AND t.entry_type = "work" AND t.is_deleted = 0'
+                . ($from === null ? '' : ' AND t.work_date >= :from_date'), $bindings) : null;
         return is_string($first) ? $first : null;
     }
 

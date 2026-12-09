@@ -240,6 +240,13 @@ final class PayrollWorkflowService
         if ($journalMinutes !== 0 && !in_array($intent, ['draft', 'discard', 'finalize'], true)) {
             $errors = [...$errors, ...$this->effectiveDateErrors($userId, $cutoverId, $effectBasis, $effectiveDate, $today)];
         }
+        if ($errors === [] && $this->financial($decision) && in_array($intent, ['prepare', 'confirm'], true)) {
+            $carryBlocker = $this->basis->priorWorkEvidenceBlocker($basis);
+            if ($carryBlocker !== null) {
+                $basis['blockers'][] = $carryBlocker;
+                $errors[] = $carryBlocker['message'];
+            }
+        }
 
         $writtenType = in_array($intent, ['confirm', 'correct', 'manual'], true) ? $journalType : null;
         $snapshotBasis = $intent === 'finalize' ? $head['basis'] : $basis;

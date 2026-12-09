@@ -280,7 +280,7 @@ final class PayrollWorkflowDatabaseTest extends MariaDbTestCase
         $opposed = $service->preview($user, self::MONTH, $this->prepareCommand('payout', 7), $actor, self::SECRET);
         self::assertSame(720, $opposed['month_before_minutes']);
         self::assertSame(-480, $opposed['cumulative_before_minutes']);
-        self::assertStringContainsString('kumulierte Zeitkontostand', implode(' ', $opposed['errors']));
+        self::assertStringContainsString('kumulierter Zeitkontostand', implode(' ', $opposed['errors']));
         self::assertSame('', $opposed['preview_token']);
         self::assertSame(0, $this->journalCount($user));
     }

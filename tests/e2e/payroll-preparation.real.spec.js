@@ -119,6 +119,26 @@ test.describe('real payroll preparation', () => {
     const wrongEmployee = await page.request.get(detail(employeeId) + '&revision_id=' + revisionId);
     expect(wrongEmployee.status()).toBe(404);
     expect(await wrongEmployee.text()).not.toContain('TEST-Auszahlung-0307');
+
+    const finalization = page.getByRole('region', { name: 'Abrechnung übernehmen oder korrigieren' })
+      .locator('details').filter({ has: page.getByText('Lohnnachweis festschreiben', { exact: true }) });
+    await finalization.locator('summary').click();
+    await finalization.getByRole('button', { name: 'Vorgang prüfen', exact: true }).click();
+    const preview = page.getByRole('region', { name: /Prüfen und übernehmen/ });
+    await preview.getByRole('checkbox', { name: /bestätige die Festschreibung/ }).check();
+    await preview.getByRole('button', { name: 'Lohnnachweis festschreiben', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Lohnnachweis festgeschrieben.' })).toBeVisible();
+    const evidence = page.locator('#lohnnachweis');
+    await expect(evidence).toContainText('TEST-Auszahlung-0307');
+    const pdf = await page.request.get(await evidence.getByRole('link', { name: 'PDF', exact: true }).getAttribute('href'));
+    expect(pdf.headers()['content-type']).toBe('application/pdf');
+    expect((await pdf.body()).subarray(0, 5).toString()).toBe('%PDF-');
+    const csvLink = await evidence.getByRole('link', { name: 'Lohnposition (CSV)', exact: true }).getAttribute('href');
+    const csv = await page.request.get(csvLink);
+    expect(csv.ok()).toBe(true);
+    const csvBody = await csv.text();
+    expect(csvBody).toContain('7,000000');
+    expect(await (await page.request.get(csvLink)).text()).toBe(csvBody);
   });
 
   test('retains a draft through booking correction, rejects stale input and books corrections without signed fields', async ({ page, context }) => {
@@ -177,6 +197,17 @@ test.describe('real payroll preparation', () => {
     }
     await page.getByRole('button', { name: 'Hell', exact: true }).press('Enter');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+    const correction = page.getByRole('region', { name: 'Abrechnung übernehmen oder korrigieren' })
+      .locator('details').filter({ has: page.getByText('Stundenbehandlung berichtigen', { exact: true }) });
+    await correction.locator('summary').click();
+    await correction.getByRole('textbox', { name: 'Begründung', exact: true }).fill('Übertrag im Test erneut geprüft');
+    await correction.getByRole('button', { name: 'Vorgang prüfen', exact: true }).click();
+    const preview = page.getByRole('region', { name: /Prüfen und übernehmen/ });
+    await preview.getByRole('checkbox', { name: /Berichtigung der dokumentierten Stundenbehandlung/ }).check();
+    await preview.getByRole('button', { name: 'Stundenbehandlung berichtigen', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Ausgleich berichtigt.' })).toBeVisible();
+    await expect(page.locator('#lohnnachweis').getByRole('link', { name: 'Lohnposition (CSV)', exact: true })).toHaveCount(0);
 
     const currentMonth = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }).slice(0, 7);
     await page.goto(root + '?month=' + currentMonth);
