@@ -237,15 +237,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mariadb-server qpdf clamav-daemon
-          composer install --prefer-dist --no-interaction --no-progress
-          npm ci
-          npx playwright install --with-deps chromium webkit
+
+      - name: Install personnel PHP dependencies
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Install personnel Node dependencies
+        run: npm ci
+
+      - name: Install personnel browsers
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Run isolated personnel admin checks
         id: personnel-admin
         env:
           PERSONNEL_TEST_DIAGNOSTICS_FILE: ${{ runner.temp }}/timeapp-personnel-admin.txt
         run: npm run ui:test:personnel
+
+      - name: Repeat personnel correction in both browsers
+        run: npm run ui:test:personnel -- --grep='eine falsche Zuordnung' --repeat-each=5
 
       - name: Upload sanitized personnel test diagnostics
         if: ${{ failure() && steps.personnel-admin.outcome == 'failure' }}
